@@ -196,6 +196,15 @@ def _process_one(ticker: str):
                                      if fvg["nearest_bear"] else None)},
             "k": _build_chart(data_mod, ticker, fvg["zones"]),
         }
+        # 筹码峰（换手衰减成本分布，与 A 股 chips.py 同源算法）：股本取
+        # 腾讯行情总市值÷现价推算；取不到 → available=False，页面回退量价分布
+        try:
+            from app.chips import chip_distribution
+
+            rec["chips"] = chip_distribution(df, ticker)
+        except Exception as e:  # noqa: BLE001
+            rec["chips"] = {"available": False,
+                            "note": f"筹码计算异常：{str(e)[:80]}"}
         if rec["k"] is not None:
             # 图表叠加层数据：量价分布线与斐波位（模板图层开关控制显隐）
             if ui["vp"]:

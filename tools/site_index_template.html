@@ -599,11 +599,12 @@ function syncCross(i){
   });
 }
 
-/* ---------- 量价分布直方图（筹码峰样式 · 日线近似口径） ---------- */
+/* ---------- 量价分布直方图（日线近似口径；股本可得时由 drawChipsPeak 接管同一画布） ---------- */
 function drawVp(i){
   const cvp = $("#vpcv"), info = $("#vpinfo");
   if (!cvp) return;
   const s = curData, vp = s && s.vp, k = s && s.k;
+  if (s && s.chips && s.chips.available) { drawChipsPeak(i); return; }
   if (!vp || !vp.bins || !vp.bins.length) {
     cvp.style.display = "none";
     if (info) info.textContent = "量价分布数据缺失。";
@@ -643,6 +644,48 @@ function drawVp(i){
       ? `<b>${date}</b> 收 ${fmt(price)} · 位于价格档 ${fmt(selBin[0])}~${fmt(selBin[1])}（该档量占比 ${fmt(selBin[2], 1)}%）· POC ${fmt(vp.poc)} · 价值区 ${fmt(vp.val)}~${fmt(vp.vah)}`
       : `POC ${fmt(vp.poc)} · 价值区 ${fmt(vp.val)}~${fmt(vp.vah)}（近 ${vp.days} 日 · 日线近似）`;
   }
+}
+
+/* ---------- 筹码峰（换手衰减成本分布 · 日线，与 A 股同源算法） ----------
+   股本可得时替代量价分布占据同一画布位：红 = 选中价下方获利筹码，
+   青 = 上方套牢筹码；金线 = 选中日价格（十字线联动），白虚线 = 平均成本。 */
+function drawChipsPeak(i){
+  const cvp = $("#vpcv"), info = $("#vpinfo");
+  if (!cvp) return;
+  const s = curData, ch = s.chips, k = s.k;
+  const price = (i != null && k && k.c[i] != null) ? k.c[i] : ch.current;
+  const date = (i != null && k) ? k.d[i] : s.date;
+  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 170;
+  cvp.width = W * dpr; cvp.height = H * dpr; cvp.style.height = H + "px";
+  const g = cvp.getContext("2d"); g.scale(dpr, dpr);
+  const bins = ch.bins, wts = ch.weights, n = bins.length;
+  const mx = Math.max(...wts, 0.01);
+  const labW = 56, plotW = W - labW - 8;
+  const rowH = (H - 4) / n;
+  let profit = 0;
+  bins.forEach((p, bi) => {
+    if (p <= price) profit += wts[bi];
+    const y = H - 2 - (bi + 1) * rowH; // 高价档在上
+    const bw = Math.max(0.6, wts[bi] / mx * plotW);
+    g.fillStyle = p <= price ? "rgba(239,83,80,.8)" : "rgba(38,166,154,.8)";
+    g.fillRect(labW, y + 0.2, bw, Math.max(0.6, rowH - 0.3));
+  });
+  g.fillStyle = "#8b96a5"; g.font = "9px sans-serif";
+  [n - 1, Math.floor(n / 2), 0].forEach(bi => {
+    const y = H - 2 - (bi + 1) * rowH;
+    g.fillText(fmt(bins[bi]), 6, y + rowH);
+  });
+  const yOf = p => H - 2 - ((p - bins[0]) / ((bins[n - 1] - bins[0]) || 1)) * (H - 4);
+  const line = (p, col, dash, label) => {
+    if (p == null || p < bins[0] || p > bins[n - 1]) return;
+    const y = yOf(p);
+    g.strokeStyle = col; g.setLineDash(dash); g.lineWidth = 1.2;
+    g.beginPath(); g.moveTo(labW, y); g.lineTo(W - 2, y); g.stroke(); g.setLineDash([]);
+    g.fillStyle = col; g.fillText(label, labW + 4, Math.max(9, y - 3));
+  };
+  line(ch.avg_cost, "#e6eaf0", [4, 3], "均本 " + fmt(ch.avg_cost));
+  line(price, "#f0b90b", [], (i != null ? "选中 " : "现价 ") + fmt(price));
+  if (info) info.innerHTML = `<b>${date}</b> 价 ${fmt(price)} · 获利盘 ${fmt(profit, 1)}% · 平均成本 ${fmt(ch.avg_cost)} · 90% 成本区 ${fmt(ch.zone90[0])}~${fmt(ch.zone90[1])} · 筹码峰（换手衰减成本分布 · 近 ${ch.days} 日）`;
 }
 
 /* ---------- 指标副图（最多 4 个，自选开关，localStorage 记忆） ---------- */
@@ -851,6 +894,7 @@ function renderDetailInner(){
   s.res = s.res || {text: "—", voters: {}};
   s.score = s.score || {c: 0, lean: "—", action: "—", p: 0, t: 0, st: 0};
   s.smc = s.smc || null; s.vp = s.vp || null; s.fib = s.fib || null;
+  s.chips = s.chips || null;
   s.div = s.div || []; s.piv = s.piv || null; s.avwap = s.avwap || [];
   const sc = s.score;
   const bar = (label, v, col) => `<div class="kv"><span class="k">${label}</span><span>${v}</span></div>
@@ -898,6 +942,19 @@ function renderDetailInner(){
     smcBlock = `<div class="box"><h3>市场结构（SMC）与趋势 · 结构分 ${m.score}</h3>
       <div class="th-item">${dirTxt(m.d)} <b>${esc(m.state || "")}</b><div class="t">${esc(m.summary || "")}</div></div>
       ${ev}${sw}${zn}${em}${ad}${vw}${obs}</div>`;
+  }
+  // 筹码峰（换手衰减成本分布，与 A 股 chips.py 同源算法）
+  let chipsBlock = "";
+  if (s.chips) {
+    const ch = s.chips;
+    chipsBlock = ch.available
+      ? `<div class="box"><h3>筹码峰 · 换手衰减成本分布（近 ${ch.days} 日）</h3>
+        <div class="kv"><span class="k">当前价获利比例（获利盘）</span><span class="val" style="font-weight:700">${fmt(ch.profit_pct, 1)}%</span></div>
+        <div class="kv"><span class="k">平均成本</span><span class="val">${fmt(ch.avg_cost)}</span></div>
+        <div class="kv"><span class="k">90% 成本集中区</span><span class="val">${fmt(ch.zone90[0])} ~ ${fmt(ch.zone90[1])}</span></div>
+        <div class="kv"><span class="k">70% 成本集中区</span><span class="val">${fmt(ch.zone70[0])} ~ ${fmt(ch.zone70[1])}</span></div>
+        <div class="muted" style="margin-top:4px;line-height:1.6">红色 = 现价下方获利筹码，青色 = 上方套牢筹码；金线 = 当前价，白虚线 = 平均成本（图在上方 K 线框内）。${esc(ch.note || "")}</div></div>`
+      : `<div class="box"><h3>筹码峰 · 换手衰减成本分布</h3><div class="muted">${esc(ch.note || "筹码数据缺失")}，上方图与下方分布按量价分布呈现。</div></div>`;
   }
   // 量价分布（Volume Profile）
   let vpBlock = "";
@@ -1029,7 +1086,9 @@ function renderDetailInner(){
       <canvas class="chart" id="kcv"></canvas>
       <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
       <div class="muted">量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。</div>
-      <div class="muted" style="margin-top:10px">量价分布直方图（筹码峰样式呈现 · <b>量价分布口径（日线近似）</b>，非真实筹码分布；与主图十字线联动：滑动时高亮选中日收盘所在价格档）</div>
+      ${s.chips && s.chips.available
+        ? `<div class="muted" style="margin-top:10px"><b>筹码峰 · 换手衰减成本分布（日线）</b>：红色 = 选中价下方获利筹码，青色 = 上方套牢筹码；金线 = 选中日价格，白虚线 = 平均成本；与主图十字线联动（滑动时金线与获利盘随选中日走）</div>`
+        : `<div class="muted" style="margin-top:10px">量价分布直方图（按价格档累计成交量 · <b>日线近似口径</b>${s.chips ? "；股数缺失，按量价分布显示" : ""}；与主图十字线联动：滑动时高亮选中日收盘所在价格档）</div>`}
       <canvas class="chart" id="vpcv" style="height:118px"></canvas>
       <div class="kinfo" id="vpinfo"></div></div>
     <div class="box"><h3>指标副图（最多 4 个 · 与主图十字线同步）</h3>
@@ -1047,6 +1106,7 @@ function renderDetailInner(){
       <div class="muted" style="margin:8px 0 2px">策略状态（美股原生策略集 · 逐条最近触发状态）</div>${stratRows}</div>
     ${smcBlock}
     <div class="box"><h3>分时分析（多周期）</h3><div id="tfbox"><p class="muted">加载盘中分时数据…</p></div></div>
+    ${chipsBlock}
     ${vpBlock}
     ${fibBlock}
     ${fvgBlock}
