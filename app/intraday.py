@@ -17,7 +17,7 @@ VWAP / ORB 一律常规时段（09:30–16:00 ET）口径，标注在 tf_note �
 from __future__ import annotations
 
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, time as dtime
 
 import requests
@@ -90,15 +90,34 @@ def fetch_chart(ticker: str, interval: str, range_: str,
     return None
 
 
-def fetch_many(jobs: list[tuple[str, str, str]], workers: int = 12) -> dict:
-    """批量拉取：jobs=[(ticker, interval, range_)] → {(ticker, interval): bars|None}。"""
+def fetch_many(jobs: list[tuple[str, str, str]], workers: int = 12,
+               deadline_s: float | None = None, timeout: int = 20) -> dict:
+    """批量拉取：jobs=[(ticker, interval, range_)] → {(ticker, interval): bars|None}。
+
+    deadline_s：整体时间预算（秒）。Yahoo 限流/变慢时若无上限，308 个任务
+    ×（双 host × 2 次 × 20s 超时）足以拖过快照工作流的 20 分钟时限、整班
+    无产出（2026-12-02 盘中快照长时间停更的教训）。到预算即停：未完成的
+    任务记 None（上层按缺失降级），已拿到的照常返回，保证整班能发布。
+    """
     def one(job):
         t, iv, rg = job
-        return (t, iv), fetch_chart(t, iv, rg)
+        return (t, iv), fetch_chart(t, iv, rg, timeout=timeout)
     out: dict = {}
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        for key, bars in ex.map(one, jobs):
-            out[key] = bars
+    ex = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futs = {ex.submit(one, job): job for job in jobs}
+        try:
+            for f in as_completed(futs, timeout=deadline_s):
+                key, bars = f.result()
+                out[key] = bars
+        except TimeoutError:
+            pass  # 到预算：未完成任务在下面统一记 None
+        for f, job in futs.items():
+            if not f.done():
+                f.cancel()
+                out.setdefault((job[0], job[1]), None)
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
     return out
 
 

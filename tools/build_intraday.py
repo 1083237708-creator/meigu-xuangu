@@ -227,7 +227,9 @@ def _fetch_tf_bars(tickers: list[str]) -> dict:
     from app import intraday as tfm
 
     jobs = [(t, "5m", "5d") for t in tickers] + [(t, "1m", "1d") for t in tickers]
-    return tfm.fetch_many(jobs, workers=12)
+    # 整体预算 600s、单请求超时 12s：分钟线是 best-effort（单只失败自动缺失），
+    # 绝不允许它拖垮整班快照的发布（工作流时限 20 分钟，还要留给报价/组装/部署）
+    return tfm.fetch_many(jobs, workers=12, deadline_s=600, timeout=12)
 
 
 def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
