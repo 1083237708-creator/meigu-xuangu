@@ -19,7 +19,8 @@
   .idxrow{display:flex; gap:8px; overflow-x:auto; scrollbar-width:none}
   .idxrow::-webkit-scrollbar{display:none}
   .idx{flex:0 0 auto; background:var(--card); border:1px solid var(--line);
-    border-radius:8px; padding:5px 9px; min-width:104px}
+    border-radius:8px; padding:5px 9px; min-width:104px; cursor:pointer}
+  .idx:active{background:var(--card2)}
   .idx .nm{color:var(--sub); font-size:11px}
   .idx .pr{font-size:15px; font-weight:600; margin:1px 0}
   main{padding:10px}
@@ -788,7 +789,7 @@ document.querySelectorAll("nav button").forEach(b =>
 
 function renderIdxRow(){
   $("#idxrow").innerHTML = (D.indices || []).map(ix =>
-    `<div class="idx"><div class="nm">${ix.name} ${ix.code}</div>
+    `<div class="idx" onclick="openDetail('${ix.code}')"><div class="nm">${ix.name} ${ix.code} <span style="color:var(--gold)">›</span></div>
      <div class="pr ${cls(ix.chg)}">${fmt(ix.close)} <span class="chg ${cls(ix.chg)}" style="font-size:11px">${sgn(ix.chg)}</span></div>
      <canvas data-spark="${ix.code}" style="width:84px;height:18px"></canvas></div>`).join("");
   (D.indices || []).forEach(ix => {
