@@ -182,7 +182,7 @@ def bottom_patterns(df: pd.DataFrame) -> list[dict]:
 
 
 # ---- 形态分组（v2：形态量化选股一等公民，screen 的 pattern 模式按此分组） ----
-PATTERN_GROUPS = ["突破型", "底背离与底部形态", "旗形整理", "涨停跟随",
+PATTERN_GROUPS = ["突破型", "底背离与底部形态", "旗形整理", "强势跟随",
                   "趋势跟随", "风险形态", "其他形态"]
 _BREAKOUT_NAMES = {"蛟龙出海(一阳穿三线)", "站上年线(MA250)", "均线向上发散",
                    "多头排列", "中长期金叉(20/60)", "均线金叉(5/10)"}
@@ -190,7 +190,7 @@ _TREND_NAMES = {"回踩MA20支撑"}
 
 
 def classify_group(hit: dict) -> str:
-    """单个形态命中 → 选股分组。涨停跟随不在此判定（由 screen 按当日涨幅/战法补）。"""
+    """单个形态命中 → 选股分组。强势跟随不在此判定（由 screen 按当日涨幅/策略补）。"""
     name, kind, d = hit.get("name", ""), hit.get("kind", ""), hit.get("dir", 0)
     if kind == "底部形态":
         return "底背离与底部形态"

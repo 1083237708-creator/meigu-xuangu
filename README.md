@@ -25,11 +25,14 @@
 - 美股指标补强：Volume Profile 量价分布（POC/VAH/VAL）、斐波那契回撤、
   RSI/MACD 背离（常规 + 隐藏）、经典 Pivot Points、Anchored VWAP ±σ 带、
   RVOL 相对成交量（app/us_indicators.py）
-- 战法：9 个命名战法命中
+- 策略：美股原生策略集 8 条（52周新高突破 / EMA缎带趋势跟踪 / VWAP回踩
+  续涨 / 缺口延续 Gap & Go / RSI(2) 均值回归（Connors）/ TTM挤压突破 /
+  开盘区间突破 ORB（盘中口径）/ 财报后漂移 PEAD（公告口径），
+  见 app/strategies.py）
 - 综合评分 = 形态 30% + 技术 35% + 结构 35%；15 个共振投票源；
   5 日跌幅 ≥12% 时评分封顶 52（急跌风控）
-- 原中国框架（缠论/江恩/艾略特波浪）已按用户指令下架：app/theories.py
-  保留文件但不引用、不展示
+- 原 A 股框架的理论层与策略层已按用户指令与美股站彻底分离：理论层
+  文件已删除，策略层整体替换为上面的美股原生策略集
 - 多周期分时（盘中快照）：Yahoo v8 chart 分钟线（1m/5m 原生；15m/30m/
   60m 由 5m 重采样并标注）→ 五档趋势灯 + 各档 VWAP 位置 + ORB 开盘
   区间 + 5m RSI + ICT 杀戮区/Silver Bullet 时段与杀戮区 FVG 标注

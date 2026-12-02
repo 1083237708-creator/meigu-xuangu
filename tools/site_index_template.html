@@ -71,7 +71,9 @@
   .th-item{padding:6px 0; border-bottom:1px dashed #20262f} .th-item:last-child{border:0}
   .th-item .t{line-height:1.5; color:#c9d2dd; margin-top:2px}
   .dir{font-weight:700; font-size:12px}
-  canvas.chart{width:100%; display:block}
+  canvas.chart{width:100%; display:block; touch-action:pan-y}
+  .kinfo{font-size:12px; line-height:1.7; padding:5px 2px 1px; min-height:22px}
+  .kinfo b{font-weight:600}
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
   .muted{color:var(--sub); font-size:12px}
   .lean{font-size:13px; font-weight:700}
@@ -250,6 +252,7 @@ function drawKline(cv, k){
   const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
   const X = i => i / (n - 1) * (W - padR - 4) + 2;
   const Y = v => padT + (mx - v) / (mx - mn) * priceH;
+  cv._g = {n, padR, W};
   g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
   for (let f = 0; f <= 1; f += .25){
     const v = mn + (mx - mn) * f, y = Y(v);
@@ -305,6 +308,78 @@ function drawKline(cv, k){
   });
   g.fillStyle = "#8b96a5";
   g.fillText(k.d[0], 2, H - 2); g.fillText(k.d[n - 1], W - padR - 30, H - 2);
+  // 触摸十字线（同花顺式）：竖线锁定 bar + 收盘价水平虚线 + 蜡烛描边高亮
+  const ci = cv._cross;
+  if (ci != null && ci >= 0 && ci < n){
+    const x = X(ci), slot = (W - padR) / n;
+    g.strokeStyle = "rgba(160,170,185,.85)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 14); g.stroke();
+    g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, Y(k.c[ci])); g.lineTo(W - padR, Y(k.c[ci])); g.stroke();
+    g.setLineDash([]);
+    g.strokeStyle = "#f0b90b"; g.lineWidth = 1.4;
+    g.strokeRect(x - slot * .34, Y(k.h[ci]), slot * .68, Math.max(2, Y(k.l[ci]) - Y(k.h[ci])));
+    g.fillStyle = "#f0b90b";
+    g.fillText(k.c[ci].toFixed(2), W - padR + 4, Y(k.c[ci]) + 3);
+  }
+}
+
+/* ---------- K 线触摸十字线（同花顺式按住滑动查价） ----------
+   手势规则：canvas CSS touch-action:pan-y，纵向滑动照常滚页；按下后
+   横向位移占优（|dx|>|dy| 且 >6px）才接管并 preventDefault；抬手后
+   十字线保留在最后位置。桌面端鼠标按下拖动同样可用。
+   几何由绘图函数写入 cv._g（{n, padR, W}），下标与当前序列对齐；
+   图层开关/周期切换重绘时 cv._cross 保留，自动按新序列夹紧。 */
+function barVol(v){
+  if (v == null) return "—";
+  if (v >= 1e8) return (v / 1e8).toFixed(2) + "亿股";
+  if (v >= 1e4) return (v / 1e4).toFixed(1) + "万股";
+  return Math.round(v) + "股";
+}
+function barInfoHtml(label, o, h, l, c, pc, v){
+  const chg = (pc != null && pc > 0) ? (c / pc - 1) * 100 : null;
+  const cls = chg == null ? "" : (chg >= 0 ? "up" : "down");
+  const chgTxt = chg == null ? "—" : (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%";
+  return `<b>${label}</b> 开 ${fmt(o)} 高 ${fmt(h)} 低 ${fmt(l)} 收 ${fmt(c)} ` +
+    `<span class="${cls}">${chgTxt}</span> 量 ${barVol(v)}`;
+}
+function updKinfo(i){
+  const el = $("#kinfo"), k = curData && curData.k;
+  if (!el || !k || i == null || i < 0 || i >= k.c.length) return;
+  el.innerHTML = barInfoHtml(k.d[i], k.o[i], k.h[i], k.l[i], k.c[i],
+    i > 0 ? k.c[i - 1] : null, k.v[i]);
+}
+function updTfinfo(i){
+  const el = $("#tfinfo"), ser = curSeries && curSeries[curTf];
+  if (!el || !ser || i == null || i < 0 || i >= ser.c.length) return;
+  el.innerHTML = barInfoHtml(ser.t[i], ser.o[i], ser.h[i], ser.l[i], ser.c[i],
+    i > 0 ? ser.c[i - 1] : null, ser.v[i]);
+}
+function attachCross(cv, onIdx){
+  if (!cv || cv._crossBound) return;
+  cv._crossBound = true;
+  let down = false, sx = 0, sy = 0, active = false;
+  const idxOf = e => {
+    const gm = cv._g; if (!gm) return null;
+    const r = cv.getBoundingClientRect();
+    const x = e.clientX - r.left, plotW = gm.W - gm.padR - 4;
+    if (plotW <= 0 || gm.n < 1) return null;
+    const i = Math.round((x - 2) / plotW * (gm.n - 1));
+    return Math.max(0, Math.min(gm.n - 1, i));
+  };
+  const apply = e => { const i = idxOf(e); if (i == null) return; cv._cross = i; onIdx(i); };
+  cv.addEventListener("pointerdown", e => {
+    down = true; sx = e.clientX; sy = e.clientY; active = false; apply(e);
+  });
+  cv.addEventListener("pointermove", e => {
+    if (!down) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!active && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) active = true;
+    if (active){ if (e.cancelable) e.preventDefault(); apply(e); }
+  });
+  const end = () => { down = false; active = false; };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
 }
 
 async function openDetail(ticker){
@@ -328,6 +403,7 @@ function renderDetailInner(){
   const s = curData; if (!s) { $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>'; return; }
   // 字段防御：任何一段缺失只降级该段，不许整页渲染崩掉
   s.pats = s.pats || []; s.strats = s.strats || []; s.inds = s.inds || [];
+  s.strat_details = s.strat_details || null;
   s.lvl = s.lvl || {}; s.lvl.all_sup = s.lvl.all_sup || []; s.lvl.all_res = s.lvl.all_res || [];
   s.lvl.sup = s.lvl.sup || {}; s.lvl.res = s.lvl.res || {};
   s.res = s.res || {text: "—", voters: {}};
@@ -339,7 +415,17 @@ function renderDetailInner(){
     <div class="bar"><i style="width:${v}%;background:${col}"></i></div>`;
   const pats = s.pats.length ? s.pats.map(p =>
     `<span class="pill ${p.d > 0 ? "b" : (p.d < 0 ? "s" : "")}">${p.n}（${p.k}）</span>`).join("") : '<span class="muted">无显著形态命中</span>';
-  const strats = s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无战法命中</span>';
+  const stratRows = (s.strat_details && s.strat_details.length) ? s.strat_details.map(d => {
+    const isOrb = (d.n || "").indexOf("ORB") >= 0;
+    const tag = d.hit === true ? '<span class="pill b">命中</span>'
+      : d.hit === false ? '<span class="pill">未触发</span>'
+      : `<span class="pill">${d.cal || "—"}口径</span>`;
+    return `<div style="padding:7px 0;border-bottom:1px dashed var(--line)"${isOrb ? ' id="strat-orb"' : ""}>
+      <div><b>${d.n}</b> ${tag}${isOrb ? ' <span class="muted" id="strat-orb-state"></span>' : ""}</div>
+      <div class="muted" style="margin-top:2px">${d.state || ""}</div>
+      ${d.vals ? `<div class="muted">${d.vals}</div>` : ""}
+      <div class="muted" style="font-size:11px">${d.desc || ""}</div></div>`;
+  }).join("") : (s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无策略命中</span>');
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
   const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
@@ -499,6 +585,7 @@ function renderDetailInner(){
         <label><input type="checkbox" id="ly-fib" ${kLayers.fib ? "checked" : ""}> 斐波位</label>
       </div>
       <canvas class="chart" id="kcv"></canvas>
+      <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
       <div class="muted">量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。</div></div>
     <div class="box"><h3>关键价位</h3>
       <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
@@ -506,9 +593,9 @@ function renderDetailInner(){
       <div class="kv"><span class="k">止损参考</span><span class="val">${fmt(s.lvl.stop)}</span></div>
       <div class="kv"><span class="k">目标参考</span><span class="val">${fmt(s.lvl.target)}</span></div>
       ${sups}${ress}</div>
-    <div class="box"><h3>信号与战法</h3>
+    <div class="box"><h3>信号与策略</h3>
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
-      <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
+      <div class="muted" style="margin:8px 0 2px">策略状态（美股原生策略集 · 逐条最近触发状态）</div>${stratRows}</div>
     ${smcBlock}
     <div class="box"><h3>分时分析（多周期）</h3><div id="tfbox"><p class="muted">加载盘中分时数据…</p></div></div>
     ${vpBlock}
@@ -518,7 +605,12 @@ function renderDetailInner(){
     ${shortBlock}
     ${newsBlock}
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
-  const cv = $("#kcv"); if (cv && s.k) drawKline(cv, s.k);
+  const cv = $("#kcv");
+  if (cv && s.k) {
+    drawKline(cv, s.k);
+    updKinfo(s.k.c.length - 1);
+    attachCross(cv, i => { drawKline(cv, s.k); updKinfo(i); });
+  }
   ["fvg", "vp", "fib"].forEach(key => {
     const el = $("#ly-" + key);
     if (el) el.addEventListener("change", () => { kLayers[key] = el.checked; const c2 = $("#kcv"); if (c2 && s.k) drawKline(c2, s.k); });
@@ -549,11 +641,13 @@ function drawTfChart(cv, ser){
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d"); g.scale(dpr, dpr);
   const n = ser.c.length, padR = 44, padT = 6, volH = 26, priceH = H - volH - 16;
+  if (!n) { cv._g = null; cv._cross = null; return; } // 空序列（如盘后 1m 无数据）：不绘制，防下标崩溃
   let mx = -1e9, mn = 1e9, vmx = 0;
   for (let i = 0; i < n; i++){ mx = Math.max(mx, ser.h[i]); mn = Math.min(mn, ser.l[i]); vmx = Math.max(vmx, ser.v[i]); }
   const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
   const X = i => i / Math.max(n - 1, 1) * (W - padR - 4) + 2;
   const Y = v => padT + (mx - v) / (mx - mn) * priceH;
+  cv._g = {n, padR, W};
   const slot = (W - padR) / n;
   for (let i = 0; i < n; i++){
     const lv = kzOf(ser.t[i]);
@@ -593,13 +687,32 @@ function drawTfChart(cv, ser){
   }
   g.fillStyle = "#8b96a5";
   g.fillText(ser.t[0], 2, H - 1); g.fillText(ser.t[n - 1], W - padR - 66, H - 1);
+  // 触摸十字线（同花顺式）：竖线锁定 bar + 收盘价水平虚线 + 蜡烛描边高亮
+  const ci = cv._cross;
+  if (ci != null && ci >= 0 && ci < n){
+    const x = X(ci);
+    g.strokeStyle = "rgba(160,170,185,.85)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 12); g.stroke();
+    g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, Y(ser.c[ci])); g.lineTo(W - padR, Y(ser.c[ci])); g.stroke();
+    g.setLineDash([]);
+    g.strokeStyle = "#f0b90b"; g.lineWidth = 1.4;
+    g.strokeRect(x - slot * .34, Y(ser.h[ci]), slot * .68, Math.max(2, Y(ser.l[ci]) - Y(ser.h[ci])));
+    g.fillStyle = "#f0b90b";
+    g.fillText(ser.c[ci].toFixed(2), W - padR + 4, Y(ser.c[ci]) + 3);
+  }
 }
 function setTf(tf){
   curTf = tf;
   document.querySelectorAll("[data-tfbtn]").forEach(b =>
     b.style.borderColor = b.dataset.tfbtn === tf ? "var(--gold)" : "var(--line)");
   const cv = $("#tfcv");
-  if (cv && curSeries && curSeries[tf]) drawTfChart(cv, curSeries[tf]);
+  if (cv && curSeries && curSeries[tf]) {
+    const ser = curSeries[tf];
+    if (cv._cross != null && cv._cross >= ser.c.length) cv._cross = ser.c.length - 1;
+    drawTfChart(cv, ser);
+    updTfinfo(cv._cross != null ? cv._cross : ser.c.length - 1);
+  }
 }
 async function loadTfBox(ticker){
   const box = $("#tfbox"); if (!box) return;
@@ -607,7 +720,14 @@ async function loadTfBox(ticker){
     const s = await getIntra();
     if (cur !== ticker || !$("#tfbox")) return;
     const tf = (s.tf || {})[ticker];
-    if (!tf) { box.innerHTML = '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。</p>'; return; }
+    if (!tf) {
+      box.innerHTML = '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。</p>';
+      const oe0 = $("#strat-orb-state");
+      if (oe0) oe0.textContent = "· 盘中快照 ORB：缺失（无分时数据）";
+      return;
+    }
+    const orbEl = $("#strat-orb-state");
+    if (orbEl) orbEl.textContent = tf.orb ? `· 盘中快照 ORB 状态：${tf.orb.status}${tf.orb.note ? "（" + tf.orb.note + "）" : ""}` : "· 盘中快照 ORB：缺失";
     const light = lab => {
       const cell = tf[lab];
       if (!cell) return `<div class="cell"><div class="k">${lab}</div><div class="v muted">缺失</div></div>`;
@@ -629,6 +749,7 @@ async function loadTfBox(ticker){
         `<span class="pill" data-tfbtn="${k}" style="cursor:pointer;${k === curTf ? "border-color:var(--gold)" : ""}" onclick="setTf('${k}')">${k}</span>`).join("")}
       <span class="muted">底色：蓝=杀戮区 · 金=Silver Bullet 窗口 · 紫线=当日常规时段 VWAP</span></div>
       <canvas class="chart" id="tfcv"></canvas>
+      <div class="kinfo" id="tfinfo">按住分时图左右滑动，可查看每根 bar 的开 / 高 / 低 / 收与成交量。</div>
       <div class="muted">来源：${esc((curSeries.src || {})["15m"] ? "1m/5m Yahoo 原生；15m/30m/60m 由 5m 重采样（resampled_from_5m）" : "Yahoo 分钟线")}</div>`
       : '<p class="muted" style="margin-top:6px">本股不在分时图覆盖范围（仅指数 ETF + 成交额 Top 30 有分时序列）；上方趋势灯为全池口径。</p>';
     box.innerHTML = `
@@ -639,7 +760,15 @@ async function loadTfBox(ticker){
       <div class="kv"><span class="k">多周期共振</span><span class="val">${tf.up_count ?? "—"}/5 档趋势向上 · ${tf.down_count ?? "—"}/5 向下</span></div>
       ${kz ? `<div class="muted" style="margin-top:4px">杀戮区内形成的未回补 FVG（ICT）</div>${kz}` : ""}
       ${chartHtml}`;
-    if (tfKeys.length) { if (!tfKeys.includes(curTf)) curTf = tfKeys[0]; setTf(curTf); }
+    if (tfKeys.length) {
+      if (!tfKeys.includes(curTf)) curTf = tfKeys[0];
+      setTf(curTf);
+      const tfcv = $("#tfcv");
+      if (tfcv) attachCross(tfcv, i => {
+        const ser = curSeries && curSeries[curTf];
+        if (ser) { drawTfChart(tfcv, ser); updTfinfo(i); }
+      });
+    }
   } catch (e) {
     if ($("#tfbox")) $("#tfbox").innerHTML = '<p class="muted">分时数据缺失（盘中快照文件暂不可用）。</p>';
   }

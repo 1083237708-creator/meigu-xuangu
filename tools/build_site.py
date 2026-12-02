@@ -5,7 +5,7 @@ VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物�
 产物：
   site/data/<TICKER>.json  每只一个独立文件（快照 + 130 日 K 线含 FVG 区间
                             标注、量价分布 POC/VAH/VAL 与斐波位叠加层、RVOL
-                            量柱分档 + 综合评分/分项/共振/形态/战法/SMC 结构/
+                            量柱分档 + 综合评分/分项/共振/形态/策略/SMC 结构/
                             关键价位 + FVG 列表 + 量价分布/斐波与背离/枢轴/
                             AVWAP；评分榜 Top 50 另有 insider 内部人交易汇总、
                             short 做空量占比、news 近 30 天 8-K 申报列表）
@@ -84,7 +84,7 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
     base = vol.rolling(20).mean().shift(1)
     rvol = (vol / base).where(base > 0)
     return {
-        "d": [d.strftime("%m-%d") for d in tail["date"]],
+        "d": [d.strftime("%Y-%m-%d") for d in tail["date"]],
         "o": [_r2(x) for x in tail["open"]], "h": [_r2(x) for x in tail["high"]],
         "l": [_r2(x) for x in tail["low"]], "c": [_r2(x) for x in tail["close"]],
         "v": [int(x) for x in tail["volume"]],
@@ -130,6 +130,13 @@ def _process_one(ticker: str):
                      for h in r["patterns"]["hits"]],
             "pat_bull": r["patterns"]["bullish"], "pat_bear": r["patterns"]["bearish"],
             "strats": r["strategies"]["hits"],
+            "strat_details": [
+                {"n": d["name"], "hit": d["hit"], "cal": d.get("caliber", "日线"),
+                 "state": d.get("state", ""), "desc": d.get("desc", ""),
+                 "vals": " · ".join(f"{k} {v}" for k, v in
+                                    (d.get("values") or {}).items()
+                                    if v is not None)}
+                for d in r["strategies"]["details"]],
             "smc": {"d": st["dir"], "score": st["score"], "state": st["state"],
                     "summary": st["summary"],
                     "event": st["event"], "sweep": st["sweep"], "zone": st["zone"],
@@ -303,6 +310,29 @@ def main() -> None:
                     with open(p, encoding="utf-8") as f:
                         rec = json.load(f)
                     rec["news"] = ndata
+                    # PEAD（财报后漂移）：用刚拿到的 8-K 列表在建站层补算
+                    # 策略段的公告口径占位（app/strategies.py::pead_status）
+                    try:
+                        from app.strategies import pead_status
+
+                        df_pead = data_mod.get_bars(ticker, count=400)
+                        pead = pead_status(df_pead, ndata)
+                        entry = {"n": pead["name"], "hit": pead["hit"],
+                                 "cal": pead.get("caliber", "公告"),
+                                 "state": pead.get("state", ""),
+                                 "desc": pead.get("desc", ""),
+                                 "vals": " · ".join(
+                                     f"{k} {v}" for k, v in
+                                     (pead.get("values") or {}).items()
+                                     if v is not None)}
+                        rec["strat_details"] = [
+                            entry if d.get("n") == pead["name"] else d
+                            for d in rec.get("strat_details", [])]
+                        if pead["hit"] is True and pead["name"] not in rec["strats"]:
+                            rec["strats"] = rec["strats"] + [pead["name"]]
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[warn] {ticker} PEAD 补算失败（不中断）："
+                              f"{str(e)[:80]}", flush=True)
                     with open(p, "w", encoding="utf-8") as f:
                         json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
                     if ndata.get("available"):

@@ -3,9 +3,11 @@
 组合（2026-12-02 改版，美股交易员主流体系）：形态（蜡烛/均线/底部）+
 指标状态（pandas-ta-classic 注册表 + TV 社区指标）+ 结构层（SMC 市场
 结构 + EMA/ADX/VWAP 趋势层）+ 美股指标补强（量价分布/斐波/背离/枢轴/
-AVWAP）+ 九式战法 → 综合评分（形态 30% + 技术 35% + 结构 35%）与共振。
-原中国框架（缠论/江恩/艾略特波浪）已下架：app/theories.py 文件保留但
-不再被引用、不展示。
+AVWAP）+ 美股原生策略集（app/strategies.py：52周新高/EMA缎带/VWAP
+回踩/Gap & Go/Connors RSI(2)/TTM 挤压 + ORB 盘中占位 + PEAD 公告占位）
+→ 综合评分（形态 30% + 技术 35% + 结构 35%）与共振。
+原 A 股框架的理论层与策略层均已按用户指令与美股站分离、下架（理论层
+文件已删除；策略层 2026-12-02 整体替换为美股原生策略集）。
 SEC 内部人 / FINRA 做空为特色数据，不进 analyze（耗时，只在建站层给
 评分榜 Top 50 后处理补算，见 app/special.py）。
 """
@@ -31,7 +33,7 @@ def analyze(ticker: str, count: int = 400) -> dict:
     fvg = compute_fvg(df)
     structure = compute_structure(df)
     us_ind = compute_us_indicators(df)
-    strategies = run_strategies(df)
+    strategies = run_strategies(df, us_ind=us_ind, structure=structure)
     score = composite(patterns, indicators, structure, strategies, df)
     reson = resonance(df, patterns, indicators, structure, strategies, us_ind)
     levels = key_levels(df, structure, us_ind, fvg)

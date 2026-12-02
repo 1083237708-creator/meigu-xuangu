@@ -12,7 +12,7 @@
                英文标题关键词利好标记；见 app/market_news.py）
   indices      SPY/QQQ/IWM/DIA/VIXY 现值与涨跌
   breadth      {total, up, down, flat} 池内涨跌家数
-  surge_up / surge_down  强势/弱势家数（美股无涨跌停，以 ±5% 计）
+  surge_up / surge_down  强势/弱势家数（美股无单日涨跌幅限制，以 ±5% 计）
   top_gainers  涨幅榜 Top 50 / top_losers 跌幅榜 Top 30
   top_amount   成交额榜 Top 50 / top_volume 成交量榜 Top 30
   每条：{c 代码, s 代码, n 名称, p 现价, pct 涨跌幅%, amount 成交额(美元),
@@ -62,7 +62,7 @@ MIN_COUNT = 80
 SURGE_PCT = 5.0
 
 QUOTE_NOTE = ("行情源：腾讯美股行情（qt.gtimg.cn），可能较交易所延迟约 15 分钟；"
-              "美股无涨跌停制度，强势/弱势家数以单日 ±5% 计；"
+              "美股无单日涨跌幅限制，强势/弱势家数以单日 ±5% 计；"
               "成交额缺失时以现价×成交量近似；"
               "盘前/盘后延长时段价来自 Yahoo（行内小字标注），夜盘免费源无可靠"
               "覆盖、不提供夜盘价（不以盘后价冒充）。")

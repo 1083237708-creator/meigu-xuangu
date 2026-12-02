@@ -1,9 +1,10 @@
 """评分层：形态分 / 技术分 / 结构分 / 共振 / 综合评分 / 关键价位。
 （2026-12-02 改版：美股站改用美股交易员主流体系——结构分量由 SMC 市场
-结构 + 趋势层（app/structure.py）给出，替代原缠论/江恩/道氏/波浪「四论」。）
+结构 + 趋势层（app/structure.py）给出，替代原 A 股理论层；策略加分与
+共振「策略」票挂 app/strategies.py 的美股原生策略集。）
 
 综合评分 = 0.30×形态分 + 0.35×技术分 + 0.35×结构分。
-共振 15 个投票源：SMC 市场结构、EMA 排列、5 个指标家族、形态、战法、
+共振 15 个投票源：SMC 市场结构、EMA 排列、5 个指标家族、形态、策略、
 中期均线、20 日动量、量能趋势、VWAP 位置、价值区位置、Supertrend。
 急跌封顶保留：近 5 日跌幅 ≥12% 时综合分封顶 52。
 """
@@ -59,7 +60,7 @@ def resonance(df, patterns: dict, indicators: dict, structure: dict,
         "趋势家族": _family_dir(indicators, "趋势"), "动量家族": _family_dir(indicators, "动量"),
         "波动家族": _family_dir(indicators, "波动"), "量能家族": _family_dir(indicators, "量能"),
         "反转家族": _family_dir(indicators, "反转"),
-        "形态": pat_dir, "战法": strat_dir, "中期均线": ma_trend,
+        "形态": pat_dir, "策略": strat_dir, "中期均线": ma_trend,
         "20日动量": mom_dir, "量能趋势": vol_dir,
         "VWAP位置": vwap_dir, "价值区位置": vp_dir,
         "Supertrend": _ind_dir(indicators, "supertrend"),
