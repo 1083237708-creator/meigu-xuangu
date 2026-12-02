@@ -11,6 +11,11 @@ VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物�
                             short 做空量占比、news 近 30 天 8-K 申报列表）
   site/index.json          搜索索引（代码/中英文名/评分/现价/涨跌幅）+
                             评分榜 Top 50 + 指数条（ETF 代理）数据
+  site/market.json         市场层三件套（第二批）：市值热力图数据（腾讯市值）/
+                            自研恐慌贪婪指数（5 因子 + 历史留存，线上文件
+                            追加累积）/ 宏观条（FRED 优先、发布机构官方源
+                            兜底）；另有个股 K 线内嵌 sub 指标副图序列
+                            （app/subseries.py，与引擎同参同源）
   site/index.html          搜索优先的手机单页站（模板 tools/site_index_template.html）
   site/intraday.json       盘中页的收盘快照（mode=close；盘中由 intraday-snapshot
                             工作流单独刷新，两边部署互不冲掉对方文件）
@@ -83,6 +88,36 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
     vol = df["volume"]
     base = vol.rolling(20).mean().shift(1)
     rvol = (vol / base).where(base > 0)
+    # 指标副图序列（与图同 df 计算、按图窗口 tail 对齐；单指标失败缺失）
+    sub = None
+    try:
+        from app.subseries import compute_sub_series
+
+        raw = compute_sub_series(df)
+
+        def sarr(series):
+            if series is None:
+                return None
+            return [(_r2(series.loc[i]) if series.loc[i] == series.loc[i]
+                     else None) for i in idx]
+
+        def sobv(series):
+            if series is None:
+                return None
+            return [(int(series.loc[i]) if series.loc[i] == series.loc[i]
+                     else None) for i in idx]
+
+        sub = {}
+        for key, val in raw.items():
+            if val is None:
+                sub[key] = None
+            elif isinstance(val, dict):
+                sub[key] = {kk: (sobv(vv) if key == "obv" else sarr(vv))
+                            for kk, vv in val.items()}
+            else:
+                sub[key] = sobv(val) if key == "obv" else sarr(val)
+    except Exception:  # noqa: BLE001
+        sub = None
     return {
         "d": [d.strftime("%Y-%m-%d") for d in tail["date"]],
         "o": [_r2(x) for x in tail["open"]], "h": [_r2(x) for x in tail["high"]],
@@ -91,6 +126,7 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
         "rvol": [(_r2(rvol.loc[i]) if rvol.loc[i] == rvol.loc[i] else None) for i in idx],
         "ma5": arr(ma[5]), "ma10": arr(ma[10]), "ma20": arr(ma[20]), "ma60": arr(ma[60]),
         "fvgz": fvgz,
+        "sub": sub,
     }
 
 
@@ -427,6 +463,95 @@ def main() -> None:
         build_etf.build_etf_section(args.out, with_details=True)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] ETF 专栏日构建失败（不影响个股站）：{str(e)[:120]}",
+              flush=True)
+
+    # —— 市场层三件套（第二批）→ market.json：市值热力图 / 自研恐慌贪婪
+    #    （含历史留存）/ 宏观条。整段独立兜底，失败不拖累日构建。——
+    try:
+        from app import market as mkt
+
+        all_tickers = [e["c"] for e in search_idx]
+        caps = {}
+        try:
+            caps = mkt.market_caps(all_tickers)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 市值拉取失败（热力图走成交额代理）：{str(e)[:100]}",
+                  flush=True)
+        hm_rows = []
+        cap_ok = 0
+        for e in search_idx:
+            cap = (caps.get(e["c"]) or {}).get("cap")
+            amt = (e["p"] * e["vol"] / 1e8) if e.get("vol") else None
+            if cap:
+                cap_ok += 1
+            hm_rows.append({"c": e["c"], "n": e["n"], "sec": e["sec"],
+                            "etf": e["etf"], "chg": e["chg"], "cap": cap,
+                            "size": cap if cap else amt,
+                            "cap_ok": bool(cap)})
+        coverage = cap_ok / max(len(hm_rows), 1)
+        heatmap = {
+            "rows": hm_rows, "cap_coverage": round(coverage, 3),
+            "size_note": ("块面积 ∝ 总市值（腾讯美股行情口径，亿美元）；"
+                          "无市值标的以当日成交额代理"
+                          if coverage >= 0.8 else
+                          "市值覆盖不足，块面积 ∝ 当日成交额（价×量，亿美元）"),
+            "sample_note": f"本站 {len(hm_rows)} 只精选池样本，非全市场"
+                           "（Finviz 原版热力图为标普 500 全量）",
+        }
+        # 恐慌贪婪：池内日线走 workers 已预热的缓存；TLT 仅作股债因子输入
+        bars_map: dict = {}
+        for t in all_tickers + ["TLT"]:
+            try:
+                bars_map[t] = data_mod.get_bars(t, count=400)
+            except Exception:  # noqa: BLE001
+                pass
+        from app.universe import ETF_TICKERS
+
+        fg = mkt.fear_greed(bars_map, all_tickers, set(ETF_TICKERS))
+        # 历史留存：拉线上现行 market.json 的 history 追加今日（同日不重复）
+        history: list = []
+        for src_url in ("https://1083237708-creator.github.io/meigu-xuangu/"
+                        "market.json",):
+            try:
+                import requests as _rq
+
+                rr = _rq.get(src_url, timeout=15,
+                             headers={"User-Agent": "Mozilla/5.0"})
+                if rr.status_code == 200:
+                    history = ((rr.json().get("fear_greed") or {})
+                               .get("history") or [])
+                if history:
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+        if not history:
+            local_mj = os.path.join(args.out, "market.json")
+            if os.path.exists(local_mj):
+                try:
+                    with open(local_mj, encoding="utf-8") as f:
+                        history = ((json.load(f).get("fear_greed") or {})
+                                   .get("history") or [])
+                except Exception:  # noqa: BLE001
+                    history = []
+        if fg.get("score") is not None and trade_date:
+            if not history or history[-1].get("d") != trade_date:
+                history.append({"d": trade_date, "v": fg["score"]})
+            history = history[-60:]
+        fg["history"] = history
+        macro = mkt.macro_strip()
+        market_doc = {"generated_at": index["generated_at"],
+                      "trade_date": trade_date, "heatmap": heatmap,
+                      "fear_greed": fg, "macro": macro}
+        with open(os.path.join(args.out, "market.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(market_doc, f, ensure_ascii=False,
+                      separators=(",", ":"))
+        print(f"[info] market.json 完成：热力图 {len(hm_rows)} 只"
+              f"（市值覆盖 {coverage:.0%}）、恐慌贪婪 {fg.get('score')}、"
+              f"宏观 {sum(1 for i in macro['items'] if i['available'])}/"
+              f"{len(macro['items'])} 项可用", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] market.json 构建失败（不影响个股站）：{str(e)[:150]}",
               flush=True)
 
     print(f"[done] 成功 {len(search_idx)}/{len(codes)}（失败 {len(failed)}），"

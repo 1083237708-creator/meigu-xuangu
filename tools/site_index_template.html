@@ -88,6 +88,24 @@
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
   .muted{color:var(--sub); font-size:12px}
   .lean{font-size:13px; font-weight:700}
+  .heat{position:relative; border:1px solid var(--line); border-radius:10px;
+    overflow:hidden; background:var(--card); height:480px}
+  .heat .blk{position:absolute; overflow:hidden; cursor:pointer;
+    border:1px solid rgba(11,14,19,.55); padding:2px 3px; line-height:1.25}
+  .heat .blk:active{filter:brightness(1.3)}
+  .heat .blk .t{font-weight:700; font-size:11px; color:#fff;
+    text-shadow:0 1px 2px rgba(0,0,0,.5); white-space:nowrap}
+  .heat .blk .c{font-size:10px; color:rgba(255,255,255,.92);
+    text-shadow:0 1px 2px rgba(0,0,0,.5); white-space:nowrap}
+  .heat .blk .n{font-size:10px; color:rgba(255,255,255,.75); white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis}
+  .heat .seclab{position:absolute; font-size:10px; color:#aeb9c6;
+    background:rgba(11,14,19,.62); padding:1px 5px; border-radius:0 0 6px 0;
+    z-index:2; pointer-events:none; white-space:nowrap}
+  .fgbar{position:relative; height:8px; border-radius:4px; margin:10px 0 4px;
+    background:linear-gradient(90deg,#ef5350,#ff8a65,#f0b90b,#7fd8a8,#2ebd85)}
+  .fgbar i{position:absolute; top:-4px; width:3px; height:16px; background:#fff;
+    border-radius:2px; box-shadow:0 0 4px rgba(0,0,0,.7)}
 </style>
 </head>
 <body>
@@ -151,9 +169,168 @@ function entryCard(e, rank){
 function renderHome(){
   $("#v-home").innerHTML =
     `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。评分榜为最近收盘数据；盘中实时榜单见「盘中」页。</p>` +
+    `<div id="mktMacro"><p class="muted" style="margin-top:10px">宏观数据加载中…</p></div>` +
+    `<div id="mktFg"></div>` +
+    `<div id="mktHeat"></div>` +
     `<h2 class="sec">综合评分榜 Top 50</h2>` +
     (D.top || []).map((s, i) => entryCard(bySym[s], i + 1)).join("");
+  loadMarket();
 }
+
+/* ---------- 市场层三件套（market.json：宏观条 / 恐慌贪婪 / 市值热力图） ---------- */
+let MKT = null, mktPromise = null;
+function getMarket(){
+  if (MKT) return Promise.resolve(MKT);
+  if (!mktPromise) mktPromise = fetch("market.json", {cache: "no-store"})
+    .then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+    .then(d => { MKT = d; return d; });
+  return mktPromise;
+}
+async function loadMarket(){
+  let mk = null;
+  try { mk = await getMarket(); } catch (e) { /* 三件套整段缺失时降级 */ }
+  try { renderMacro(mk); } catch (e) { console.error("macro", e); }
+  try { renderFg(mk); } catch (e) { console.error("fg", e); }
+  try { renderHeat(mk); } catch (e) { console.error("heat", e); }
+}
+function renderMacro(mk){
+  const el = $("#mktMacro"); if (!el) return;
+  const items = mk && mk.macro && mk.macro.items;
+  if (!items || !items.length) {
+    el.innerHTML = `<h2 class="sec">宏观数据</h2><div class="box"><div class="muted">宏观数据缺失（数据源暂不可达）。</div></div>`;
+    return;
+  }
+  const rows = items.map(it => {
+    if (!it.available) return `<div class="kv"><span class="k">${it.name}</span>
+      <span class="val muted">缺失 · ${esc(it.source || "")}</span></div>`;
+    const d = it.delta;
+    const dHtml = d == null ? "" :
+      ` <span style="color:var(--sub);font-size:11px">${d > 0 ? "▲" : (d < 0 ? "▼" : "—")} ${Math.abs(d).toFixed(2)}${esc(it.delta_unit || "")}</span>`;
+    return `<div class="kv"><span class="k">${it.name}</span>
+      <span class="val"><b>${it.value_txt}${esc(it.unit || "")}</b>${dHtml}
+      <span class="muted" style="font-size:11px"> · ${esc(it.date || "")} · ${esc(it.source || "")}</span></span></div>`;
+  }).join("");
+  el.innerHTML = `<h2 class="sec">宏观数据（官方源）</h2><div class="box">${rows}
+    <div class="muted" style="margin-top:4px">${esc((mk.macro || {}).note || "")}。日期为各序列自身最新一期。</div></div>`;
+}
+const fgColor = v => v == null ? "#8b96a5" : v <= 24 ? "#ef5350" : v <= 44 ? "#ff8a65" : v <= 55 ? "#f0b90b" : v <= 74 ? "#7fd8a8" : "#2ebd85";
+function renderFg(mk){
+  const el = $("#mktFg"); if (!el) return;
+  const fg = mk && mk.fear_greed;
+  if (!fg || fg.score == null) {
+    el.innerHTML = `<h2 class="sec">恐慌贪婪指数（自研）</h2><div class="box"><div class="muted">恐慌贪婪数据缺失（因子数据源暂不可达）。</div></div>`;
+    return;
+  }
+  const frows = (fg.factors || []).map(f => `
+    <div class="kv"><span class="k">${esc(f.name)}（权重 ${f.weight}）</span>
+    <span class="val">${f.available ? `<b style="color:${fgColor(f.score)}">${f.score}</b>` : '<span class="muted">缺失</span>'}</span></div>
+    <div class="muted" style="font-size:11px;margin:-1px 0 3px">${esc(f.value || "")} · ${esc(f.source || "")}</div>`).join("");
+  const hist = (fg.history || []).filter(h => h.v != null);
+  el.innerHTML = `<h2 class="sec">恐慌贪婪指数（自研 · 非 CNN）</h2><div class="box">
+    <div class="bigscore"><div class="n" style="color:${fgColor(fg.score)}">${fg.score}</div>
+      <div class="grow" style="flex:1"><div class="lean" style="color:${fgColor(fg.score)}">${esc(fg.band || "")}</div>
+      <div class="muted">日值 · 交易日 ${esc(mk.trade_date || "")} · 生成 ${esc(mk.generated_at || "")}</div></div></div>
+    <div class="fgbar"><i style="left:calc(${fg.score}% - 1px)"></i></div>
+    <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--sub)">
+      <span>0 极度恐惧</span><span>50 中性</span><span>100 极度贪婪</span></div>
+    ${hist.length >= 2 ? `<div style="margin-top:8px"><canvas id="fgHist" style="width:100%;height:34px"></canvas>
+      <div class="muted" style="font-size:11px">近 ${hist.length} 个交易日分值走势（每日构建留存）</div></div>` : ""}
+    <div style="margin-top:8px">${frows}</div>
+    <div class="muted" style="margin-top:6px">${esc(fg.method || "")}。${esc(fg.not_cnn || "")}</div></div>`;
+  if (hist.length >= 2) {
+    const cv = $("#fgHist");
+    if (cv) spark(cv, hist.map(h => h.v), fgColor(fg.score));
+  }
+}
+/* 热力图：两级 squarified treemap（板块 → 个股），块面积 ∝ size，
+   颜色绿涨红跌、深浅 ∝ |涨跌幅|（5% 封顶），点块进个股详情 */
+function hmColor(chg){
+  if (chg == null) return "#2a3342";
+  const t = Math.min(Math.abs(chg) / 5, 1);
+  if (chg > 0) return `hsl(152,${Math.round(42 + 26 * t)}%,${Math.round(24 + 9 * t)}%)`;
+  if (chg < 0) return `hsl(3,${Math.round(48 + 24 * t)}%,${Math.round(27 + 7 * t)}%)`;
+  return "#2a3342";
+}
+function squarify(items, x, y, w, h){
+  // items: [{v}] 已按 v 降序；返回与 items 对应的 [{x,y,w,h}]
+  const out = new Array(items.length);
+  const total = items.reduce((a, b) => a + b.v, 0);
+  if (total <= 0 || w <= 0 || h <= 0) { items.forEach((_, i) => out[i] = {x, y, w: 0, h: 0}); return out; }
+  const scaled = items.map(it => it.v / total * w * h);
+  let row = [], rx = x, ry = y, rw = w, rh = h;
+  const worst = (row, side) => {
+    const s = row.reduce((a, b) => a + b, 0);
+    if (!s || !side) return 1e9;
+    const mx = Math.max(...row), mn = Math.min(...row);
+    return Math.max(side * side * mx / (s * s), s * s / (side * side * mn));
+  };
+  const layoutRow = () => {
+    const s = row.reduce((a, b) => a + b, 0);
+    if (rw >= rh) {
+      const cw = s / rh;
+      let cy = ry;
+      row.forEach((v, j) => { const hh = v / cw; out[row.idx[j]] = {x: rx, y: cy, w: cw, h: hh}; cy += hh; });
+      rx += cw; rw -= cw;
+    } else {
+      const ch = s / rw;
+      let cx = rx;
+      row.forEach((v, j) => { const ww = v / ch; out[row.idx[j]] = {x: cx, y: ry, w: ww, h: ch}; cx += ww; });
+      ry += ch; rh -= ch;
+    }
+    row = []; row.idx = [];
+  };
+  row.idx = [];
+  scaled.forEach((v, i) => {
+    const side = Math.min(rw, rh);
+    if (row.length && worst(row, side) < worst([...row, v], side)) layoutRow();
+    row.push(v); row.idx.push(i);
+  });
+  if (row.length) layoutRow();
+  return out;
+}
+function renderHeat(mk){
+  const el = $("#mktHeat"); if (!el) return;
+  const hm = mk && mk.heatmap;
+  const rows = hm && (hm.rows || []).filter(r => r.size > 0);
+  if (!rows || !rows.length) {
+    el.innerHTML = `<h2 class="sec">市值热力图</h2><div class="box"><div class="muted">热力图数据缺失。</div></div>`;
+    return;
+  }
+  el.innerHTML = `<h2 class="sec">市值热力图（Finviz 式）</h2>
+    <div class="heat" id="heatBox"></div>
+    <p class="muted" style="margin-top:6px">${esc(hm.size_note || "")}；颜色绿涨红跌、越深涨跌幅越大（±5% 封顶）。${esc(hm.sample_note || "")}。点任意块看个股详情。</p>`;
+  const box = $("#heatBox");
+  const W = box.clientWidth || 360, H = box.clientHeight || 480;
+  const bySec = {};
+  rows.forEach(r => { (bySec[r.sec || "其他"] = bySec[r.sec || "其他"] || []).push(r); });
+  const secs = Object.entries(bySec).map(([name, rs]) => ({
+    name, rs: rs.slice().sort((a, b) => b.size - a.size),
+    v: rs.reduce((a, b) => a + b.size, 0),
+    wchg: rs.reduce((a, b) => a + (b.chg || 0) * b.size, 0) / Math.max(rs.reduce((a, b) => a + b.size, 0), 1e-9),
+  })).sort((a, b) => b.v - a.v);
+  const secRects = squarify(secs, 0, 0, W, H);
+  let html = "";
+  secs.forEach((s, si) => {
+    const R = secRects[si];
+    if (!R || R.w < 4 || R.h < 4) return;
+    html += `<div class="seclab" style="left:${R.x}px;top:${R.y}px;max-width:${Math.max(R.w - 2, 0)}px;overflow:hidden">${esc(s.name)} <span class="${cls(s.wchg)}">${sgn(Math.round(s.wchg * 100) / 100)}</span></div>`;
+    const inner = squarify(s.rs, R.x + 1, R.y + 14, Math.max(R.w - 2, 1), Math.max(R.h - 15, 1));
+    s.rs.forEach((r, ri) => {
+      const b = inner[ri];
+      if (!b || b.w < 3 || b.h < 3) return;
+      const big = b.w >= 62 && b.h >= 30, mid = b.w >= 40 && b.h >= 20;
+      html += `<div class="blk" style="left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;background:${hmColor(r.chg)}" onclick="openDetail('${r.c}')">` +
+        (mid ? `<div class="t">${r.c}</div><div class="c">${sgn(r.chg)}</div>` : "") +
+        (big ? `<div class="n">${esc(r.n || "")}</div>` : "") + `</div>`;
+    });
+  });
+  box.innerHTML = html;
+}
+let heatResizeT = null;
+window.addEventListener("resize", () => {
+  clearTimeout(heatResizeT);
+  heatResizeT = setTimeout(() => { if (MKT && $("#heatBox")) { try { renderHeat(MKT); } catch (e) {} } }, 300);
+});
 
 /* ---------- 盘中快照 ---------- */
 let intraLoaded = false;
@@ -177,6 +354,18 @@ async function loadIntra(force){
     if (!r.ok) throw new Error("http " + r.status);
     const s = await r.json();
     intraLoaded = true;
+    // 恐慌贪婪日值复用（market.json 为日构建口径，标注其交易日）
+    let fgLine = "";
+    try {
+      const mk = await getMarket();
+      const fg = mk && mk.fear_greed;
+      if (fg && fg.score != null) {
+        fgLine = `<div class="box" style="display:flex;align-items:center;gap:12px;padding:9px 12px">
+          <div style="font-size:26px;font-weight:800;color:${fgColor(fg.score)}">${fg.score}</div>
+          <div><div style="font-weight:700;color:${fgColor(fg.score)}">恐慌贪婪 · ${esc(fg.band || "")}</div>
+          <div class="muted" style="font-size:11px">自研指数日值（交易日 ${esc(mk.trade_date || "")}），盘中不重算，完整因子见「总览」页</div></div></div>`;
+      }
+    } catch (e) { /* market.json 缺失时跳过 */ }
     const b = s.breadth || {};
     const idxHtml = (s.indices || []).map(ix =>
       `<div class="cell"><div class="k">${ix.name}</div><div class="v ${cls(ix.chg)}">${fmt(ix.close)}</div>
@@ -220,6 +409,7 @@ async function loadIntra(force){
     $("#v-intra").innerHTML = `
       <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 更新于 ${s.generated_at || "—"}${s.generated_at_bj ? `（${s.generated_at_bj}）` : ""}
       · 个股详情为最近收盘数据（点任意股票查看）</p>
+      ${fgLine}
       ${sessHtml}
       <div class="grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:8px">
         <div class="cell"><div class="k">上涨 / 下跌 / 平盘（池内）</div>
@@ -393,6 +583,245 @@ function attachCross(cv, onIdx){
   const end = () => { down = false; active = false; };
   cv.addEventListener("pointerup", end);
   cv.addEventListener("pointercancel", end);
+}
+
+/* ---------- 十字线全局同步：主图 / 量价分布 / 副图共用一个 bar 下标 ---------- */
+function syncCross(i){
+  const s = curData; if (!s || !s.k) return;
+  const cv = $("#kcv");
+  if (cv) { cv._cross = i; drawKline(cv, s.k); }
+  updKinfo(i);
+  drawVp(i);
+  subSel.forEach(key => {
+    const c2 = $("#subcv-" + key);
+    if (c2) { c2._cross = i; drawSub(c2, key); }
+    updSubInfo(key, i);
+  });
+}
+
+/* ---------- 量价分布直方图（筹码峰样式 · 日线近似口径） ---------- */
+function drawVp(i){
+  const cvp = $("#vpcv"), info = $("#vpinfo");
+  if (!cvp) return;
+  const s = curData, vp = s && s.vp, k = s && s.k;
+  if (!vp || !vp.bins || !vp.bins.length) {
+    cvp.style.display = "none";
+    if (info) info.textContent = "量价分布数据缺失。";
+    return;
+  }
+  const price = (i != null && k && k.c[i] != null) ? k.c[i] : s.close;
+  const date = (i != null && k) ? k.d[i] : s.date;
+  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 118;
+  cvp.width = W * dpr; cvp.height = H * dpr; cvp.style.height = H + "px";
+  const g = cvp.getContext("2d"); g.scale(dpr, dpr);
+  const bins = vp.bins; // [lo, hi, 量占比%] 价格升序
+  const mxPct = Math.max(...bins.map(b => b[2]), 0.01);
+  const labW = 56, plotW = W - labW - 34;
+  const rowH = (H - 4) / bins.length;
+  let selBin = null;
+  bins.forEach((b, bi) => {
+    const y = H - 2 - (bi + 1) * rowH; // 高价档在上
+    const bw = Math.max(1, b[2] / mxPct * plotW);
+    const isPoc = Math.abs(b[0] - vp.poc) < (b[1] - b[0]) || (vp.poc >= b[0] && vp.poc < b[1]);
+    const inVa = vp.val != null && vp.vah != null && b[0] >= vp.val - 1e-9 && b[1] <= vp.vah + 1e-9;
+    g.fillStyle = isPoc ? "#f0b90b" : (inVa ? "#41506a" : "#232a36");
+    g.fillRect(labW, y + 0.5, bw, Math.max(1, rowH - 1));
+    const isSel = price != null && price >= b[0] && (price < b[1] || bi === bins.length - 1);
+    if (isSel) {
+      selBin = b;
+      g.strokeStyle = "#fff"; g.lineWidth = 1.2;
+      g.strokeRect(labW, y + 0.5, bw, Math.max(1, rowH - 1));
+    }
+    if (bi % 4 === 0 || isPoc) {
+      g.fillStyle = "#8b96a5"; g.font = "9px sans-serif";
+      g.fillText(fmt(b[1]), 6, y + rowH - 1);
+    }
+    if (isPoc) { g.fillStyle = "#f0b90b"; g.fillText("POC", labW + bw + 4, y + rowH - 1); }
+  });
+  if (info) {
+    info.innerHTML = selBin
+      ? `<b>${date}</b> 收 ${fmt(price)} · 位于价格档 ${fmt(selBin[0])}~${fmt(selBin[1])}（该档量占比 ${fmt(selBin[2], 1)}%）· POC ${fmt(vp.poc)} · 价值区 ${fmt(vp.val)}~${fmt(vp.vah)}`
+      : `POC ${fmt(vp.poc)} · 价值区 ${fmt(vp.val)}~${fmt(vp.vah)}（近 ${vp.days} 日 · 日线近似）`;
+  }
+}
+
+/* ---------- 指标副图（最多 4 个，自选开关，localStorage 记忆） ---------- */
+const SUB_DEFS = [["macd", "MACD"], ["rsi", "RSI"], ["kdj", "KDJ"], ["cci", "CCI"],
+  ["boll", "BOLL"], ["atr", "ATR"], ["obv", "OBV"], ["mfi", "MFI"],
+  ["wr", "威廉%R"], ["roc", "ROC"], ["st", "Supertrend"]];
+const SUB_MAX = 4;
+let subSel = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem("usq_subs") || "null");
+    if (Array.isArray(v)) {
+      const ok = v.filter(k => SUB_DEFS.some(d => d[0] === k)).slice(0, SUB_MAX);
+      if (ok.length) return ok;
+    }
+  } catch (e) { /* localStorage 不可用时用默认 */ }
+  return ["macd", "rsi"];
+})();
+function saveSubSel(){
+  try { localStorage.setItem("usq_subs", JSON.stringify(subSel)); } catch (e) {}
+}
+function renderSubChips(){
+  const el = $("#subChips"); if (!el) return;
+  el.innerHTML = SUB_DEFS.map(([key, lab]) => {
+    const on = subSel.includes(key);
+    return `<span class="pill" data-subchip="${key}" onclick="toggleSub('${key}')"
+      style="cursor:pointer;${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}">${lab}${on ? " ✓" : ""}</span>`;
+  }).join("");
+}
+function toggleSub(key){
+  const hint = $("#subHint");
+  if (subSel.includes(key)) {
+    subSel = subSel.filter(k => k !== key);
+    if (hint) hint.textContent = "";
+  } else {
+    if (subSel.length >= SUB_MAX) {
+      if (hint) hint.textContent = `副图最多 ${SUB_MAX} 个，先关掉一个再开。`;
+      return;
+    }
+    subSel = [...subSel, key];
+    if (hint) hint.textContent = "";
+  }
+  saveSubSel();
+  renderSubChips();
+  renderSubBox();
+}
+function subData(key){
+  const sub = curData && curData.k && curData.k.sub;
+  return sub ? sub[key] : null;
+}
+function renderSubBox(){
+  const box = $("#subBox"); if (!box || !curData) return;
+  const ordered = SUB_DEFS.map(d => d[0]).filter(k => subSel.includes(k));
+  box.innerHTML = ordered.map(key => {
+    const lab = (SUB_DEFS.find(d => d[0] === key) || [])[1] || key;
+    return `<div style="margin-top:8px"><div style="font-size:12px;color:var(--sub)">${lab}</div>
+      <div class="kinfo" id="subinfo-${key}" style="min-height:18px;padding-top:1px"></div>
+      <canvas class="chart" id="subcv-${key}" style="height:64px"></canvas></div>`;
+  }).join("");
+  const kcv = $("#kcv");
+  const ci = (kcv && kcv._cross != null) ? kcv._cross
+    : (curData.k ? curData.k.c.length - 1 : null);
+  ordered.forEach(key => {
+    const c2 = $("#subcv-" + key);
+    if (c2) {
+      if (ci != null) c2._cross = ci;
+      drawSub(c2, key);
+      attachCross(c2, syncCross);
+    }
+    if (ci != null) updSubInfo(key, ci);
+  });
+}
+function drawSub(cv, key){
+  const s = curData, k = s && s.k, dat = subData(key);
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 64;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  if (!k || !dat) { cv._g = null; return; }
+  const n = k.c.length, padR = 44, padT = 3, plotH = H - 12;
+  cv._g = {n, padR, W};
+  const X = i => i / Math.max(n - 1, 1) * (W - padR - 4) + 2;
+  // 组装绘制规格：lines [{a, col, w}]、hist（macd 柱）、固定域、参考线
+  let lines = [], hist = null, fixed = null, guides = [];
+  if (key === "macd") {
+    hist = dat.hist;
+    lines = [{a: dat.dif, col: "#f0b90b"}, {a: dat.dea, col: "#4f8ff7"}];
+  } else if (key === "rsi") { lines = [{a: dat, col: "#c586ff"}]; fixed = [0, 100]; guides = [70, 30]; }
+  else if (key === "mfi") { lines = [{a: dat, col: "#c586ff"}]; fixed = [0, 100]; guides = [80, 20]; }
+  else if (key === "wr") { lines = [{a: dat, col: "#c586ff"}]; fixed = [-100, 0]; guides = [-20, -80]; }
+  else if (key === "kdj") {
+    lines = [{a: dat.k, col: "#f0b90b"}, {a: dat.d, col: "#4f8ff7"}, {a: dat.j, col: "#c586ff"}];
+    guides = [80, 20];
+  } else if (key === "boll") {
+    lines = [{a: dat.u, col: "#4f8ff7"}, {a: dat.m, col: "#f0b90b"}, {a: dat.l, col: "#4f8ff7"},
+             {a: k.c, col: "rgba(230,234,240,.65)"}];
+  } else if (key === "st") {
+    lines = [{a: dat.line, col: "#2ebd85", seg: dat.dir}, {a: k.c, col: "rgba(230,234,240,.5)"}];
+  } else if (key === "obv") { lines = [{a: dat, col: "#f0b90b"}]; }
+  else if (key === "cci") { lines = [{a: dat, col: "#4f8ff7"}]; guides = [100, -100]; }
+  else if (key === "roc") { lines = [{a: dat, col: "#4f8ff7"}]; }
+  else if (key === "atr") { lines = [{a: dat, col: "#ff8a65"}]; }
+  let mn = 1e18, mx = -1e18;
+  const eat = a => { if (a) a.forEach(v => { if (v != null) { mn = Math.min(mn, v); mx = Math.max(mx, v); } }); };
+  lines.forEach(L => eat(L.a)); eat(hist);
+  if (fixed) { mn = fixed[0]; mx = fixed[1]; }
+  if (key === "kdj") { mn = Math.min(0, mn); mx = Math.max(100, mx); }
+  if (!(mx > mn)) { mx = mn + 1; }
+  const pad = (mx - mn) * 0.06; mn -= pad; mx += pad;
+  const Y = v => padT + (mx - v) / (mx - mn) * plotH;
+  g.font = "9px sans-serif";
+  if (mn < 0 && mx > 0) {
+    g.strokeStyle = "#2c3646"; g.beginPath(); g.moveTo(0, Y(0)); g.lineTo(W - padR, Y(0)); g.stroke();
+  }
+  g.strokeStyle = "#3a4356"; g.setLineDash([3, 3]);
+  guides.forEach(v => {
+    if (v <= mn || v >= mx) return;
+    g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke();
+  });
+  g.setLineDash([]);
+  if (hist) {
+    const slot = (W - padR) / n;
+    for (let i = 0; i < n; i++) {
+      if (hist[i] == null) continue;
+      g.fillStyle = hist[i] >= 0 ? "rgba(46,189,133,.75)" : "rgba(239,83,80,.75)";
+      const y1 = Y(Math.max(hist[i], 0)), y2 = Y(Math.min(hist[i], 0));
+      g.fillRect(X(i) - slot * 0.3, y1, Math.max(1, slot * 0.6), Math.max(1, y2 - y1));
+    }
+  }
+  lines.forEach(L => {
+    const a = L.a; if (!a) return;
+    g.lineWidth = 1;
+    let started = false, prevDir = null;
+    g.beginPath();
+    for (let i = 0; i < n; i++) {
+      if (a[i] == null) { started = false; continue; }
+      if (L.seg) {
+        const d = L.seg[i];
+        if (!started || d !== prevDir) {
+          g.stroke();
+          g.beginPath(); g.strokeStyle = d >= 0 ? "#2ebd85" : "#ef5350";
+          if (i > 0 && a[i - 1] != null) g.moveTo(X(i - 1), Y(a[i - 1]));
+          prevDir = d;
+        }
+      } else g.strokeStyle = L.col;
+      started ? g.lineTo(X(i), Y(a[i])) : g.moveTo(X(i), Y(a[i]));
+      started = true;
+    }
+    g.stroke();
+  });
+  g.fillStyle = "#8b96a5";
+  const axFmt = key === "obv" ? (v => volTxt(Math.round(v))) : (v => fmt(v, Math.abs(mx) >= 100 ? 0 : 2));
+  g.fillText(axFmt(mx - pad), W - padR + 4, padT + 7);
+  g.fillText(axFmt(mn + pad), W - padR + 4, padT + plotH);
+  const ci = cv._cross;
+  if (ci != null && ci >= 0 && ci < n) {
+    g.strokeStyle = "rgba(160,170,185,.85)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(ci), 0); g.lineTo(X(ci), H - 4); g.stroke();
+  }
+}
+function updSubInfo(key, i){
+  const el = $("#subinfo-" + key), s = curData, k = s && s.k, dat = subData(key);
+  if (!el) return;
+  if (!k || !dat || i == null || i < 0 || i >= k.c.length) {
+    el.innerHTML = dat ? "" : '<span class="muted">副图数据缺失（旧构建数据无此序列，下次日构建后补齐）</span>';
+    return;
+  }
+  const d = k.d[i], f = (v, dg = 2) => v == null ? "—" : Number(v).toFixed(dg);
+  let t = "";
+  if (key === "macd") t = `DIF ${f(dat.dif[i])} · DEA ${f(dat.dea[i])} · 柱 ${f(dat.hist[i])}`;
+  else if (key === "rsi") t = `RSI(14) ${f(dat[i], 1)}`;
+  else if (key === "kdj") t = `K ${f(dat.k[i], 1)} · D ${f(dat.d[i], 1)} · J ${f(dat.j[i], 1)}`;
+  else if (key === "cci") t = `CCI ${f(dat[i], 1)}`;
+  else if (key === "boll") t = `上轨 ${f(dat.u[i])} · 中轨 ${f(dat.m[i])} · 下轨 ${f(dat.l[i])}`;
+  else if (key === "atr") t = `ATR(14) ${f(dat[i])}`;
+  else if (key === "obv") t = `OBV ${dat[i] == null ? "—" : volTxt(dat[i])}`;
+  else if (key === "mfi") t = `MFI(14) ${f(dat[i], 1)}`;
+  else if (key === "wr") t = `威廉 %R ${f(dat[i], 1)}`;
+  else if (key === "roc") t = `ROC(10) ${f(dat[i])}%`;
+  else if (key === "st") t = `趋势线 ${f(dat.line[i])} · ${dat.dir[i] == null ? "—" : (dat.dir[i] >= 0 ? "多头（价在趋势线上方）" : "空头（价在趋势线下方）")}`;
+  el.innerHTML = `<b>${d}</b> ${t}`;
 }
 
 async function openDetail(ticker){
@@ -599,7 +1028,14 @@ function renderDetailInner(){
       </div>
       <canvas class="chart" id="kcv"></canvas>
       <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
-      <div class="muted">量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。</div></div>
+      <div class="muted">量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。</div>
+      <div class="muted" style="margin-top:10px">量价分布直方图（筹码峰样式呈现 · <b>量价分布口径（日线近似）</b>，非真实筹码分布；与主图十字线联动：滑动时高亮选中日收盘所在价格档）</div>
+      <canvas class="chart" id="vpcv" style="height:118px"></canvas>
+      <div class="kinfo" id="vpinfo"></div></div>
+    <div class="box"><h3>指标副图（最多 4 个 · 与主图十字线同步）</h3>
+      <div id="subChips"></div>
+      <div class="muted" id="subHint" style="min-height:15px"></div>
+      <div id="subBox"></div></div>
     <div class="box"><h3>关键价位</h3>
       <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
       <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
@@ -620,10 +1056,14 @@ function renderDetailInner(){
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
   const cv = $("#kcv");
   if (cv && s.k) {
+    cv._cross = s.k.c.length - 1;
     drawKline(cv, s.k);
     updKinfo(s.k.c.length - 1);
-    attachCross(cv, i => { drawKline(cv, s.k); updKinfo(i); });
+    attachCross(cv, syncCross);
   }
+  drawVp(s.k ? s.k.c.length - 1 : null);
+  renderSubChips();
+  renderSubBox();
   ["fvg", "vp", "fib"].forEach(key => {
     const el = $("#ly-" + key);
     if (el) el.addEventListener("change", () => { kLayers[key] = el.checked; const c2 = $("#kcv"); if (c2 && s.k) drawKline(c2, s.k); });
@@ -921,7 +1361,7 @@ function renderIdxRow(){
 function renderFoot(){
   $("#foot").innerHTML = `数据为美股收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
     生成于 ${D.generated_at} · ${(D.stats || {}).pool_note || ""}<br>
-    数据源：K线/行情 腾讯美股通道（前复权）· 分钟线 Yahoo v8 chart（15m/30m/60m 由 5m 重采样）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）<br>
+    数据源：K线/行情 腾讯美股通道（前复权）· 分钟线 Yahoo v8 chart（15m/30m/60m 由 5m 重采样）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）· 恐慌贪婪 自研指数（VIX 为 CBOE 官方数据）· 宏观 FRED / 纽约联储 / BLS / 美财政部官方源<br>
     美股量化选股引擎（形态/技术/SMC 结构综合评分 + FVG / 量价分布 / 斐波与背离）· 仅供研究，不构成投资建议`;
 }
 fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); }).then(d => {
