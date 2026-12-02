@@ -106,6 +106,17 @@
     background:linear-gradient(90deg,#ef5350,#ff8a65,#f0b90b,#7fd8a8,#2ebd85)}
   .fgbar i{position:absolute; top:-4px; width:3px; height:16px; background:#fff;
     border-radius:2px; box-shadow:0 0 4px rgba(0,0,0,.7)}
+  #refreshDock{position:fixed; right:0; top:44%; z-index:8; display:flex;
+    flex-direction:column; align-items:flex-end; gap:6px}
+  #refreshBtn{writing-mode:vertical-rl;
+    background:rgba(20,26,36,.88); color:var(--gold); border:1px solid #3a4356;
+    border-right:0; border-radius:8px 0 0 8px; padding:10px 5px; font-size:12px;
+    letter-spacing:2px; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,.4)}
+  #refreshBtn.busy{opacity:.55; pointer-events:none}
+  #refreshNote{writing-mode:vertical-rl; color:var(--sub); font-size:10px;
+    background:rgba(20,26,36,.75); border:1px solid #3a4356; border-right:0;
+    border-radius:8px 0 0 8px; padding:8px 3px; letter-spacing:1px;
+    line-height:1.5; max-height:46vh}
 </style>
 </head>
 <body>
@@ -128,6 +139,7 @@
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
 </nav>
+<div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">盘中数据约每 1 分钟更新一次，点上方「刷新数据」获取最新发布数据</div></div>
 <script>
 "use strict";
 let D = null, bySym = {}, cur = null, curData = null;
@@ -140,6 +152,58 @@ const scoreColor = c => c >= 62 ? "#2ebd85" : c >= 55 ? "#f0b90b" : c >= 45 ? "#
 const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿" : (v >= 1e4 ? (v / 1e4).toFixed(1) + "万" : "" + v));
 const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const usdTxt = v => v == null ? "—" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + "M" : (Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + "K" : fmt(v, 0)));
+
+/* 全站刷新 cache-bust：refreshAll 进行期间给相对数据请求统一加 v= 参数，
+   绕开浏览器/CDN 缓存、拿到最新已发布数据；平时 BUST 为空，行为不变。 */
+let BUST = "";
+const _rawFetch = window.fetch.bind(window);
+window.fetch = function(url, opts){
+  if (BUST && typeof url === "string" && url.indexOf("://") < 0)
+    url += (url.indexOf("?") >= 0 ? "&" : "?") + "v=" + BUST;
+  return _rawFetch(url, opts);
+};
+let refreshing = false;
+function curViewName(){
+  const v = document.querySelector(".view.on");
+  return v ? v.id.slice(2) : "home";
+}
+function setRefreshBtn(html, busy){
+  const b = $("#refreshBtn");
+  if (!b) return;
+  b.innerHTML = html;
+  b.classList.toggle("busy", !!busy);
+}
+async function refreshAll(){
+  if (refreshing) return;
+  refreshing = true;
+  const y = window.scrollY || window.pageYOffset || 0;
+  const view = curViewName();
+  setRefreshBtn("刷新中…", true);
+  BUST = Date.now().toString(36);
+  try {
+    const r = await fetch("index.json");
+    if (!r.ok) throw new Error("http " + r.status);
+    D = await r.json();
+    bySym = {};
+    try { (D.search || []).forEach(e => bySym[e.s] = e); const tn = $("#total_n"); if (tn) tn.textContent = (D.stats || {}).ok ?? "—"; } catch (e) { console.error("search-index", e); }
+    MKT = null; mktPromise = null;
+    INTRA = null; intraPromise = null; intraLoaded = false;
+    etfState.data = null;
+    try { renderIdxRow(); } catch (e) { console.error("idxrow", e); }
+    try { renderHome(); } catch (e) { console.error("home", e); }
+    try { renderFoot(); } catch (e) { console.error("foot", e); }
+    await Promise.allSettled([loadIntra(true), loadEtf(true)]);
+    if (view === "detail" && cur) await openDetail(cur);
+    else if (view === "search") doSearch();
+  } catch (e) { console.error("refresh", e); /* 各区块已各自兜底，单点失败不拖垮整站刷新 */ }
+  BUST = "";
+  refreshing = false;
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  setRefreshBtn("已刷新 " + hh + ":" + mm, false);
+  requestAnimationFrame(() => window.scrollTo(0, y));
+}
 
 function spark(cv, data, color){
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 72, h = cv.clientHeight || 18;
@@ -427,7 +491,7 @@ async function loadIntra(force){
       ${newsHtml}
       ${s.quote_note ? `<p class="muted" style="margin-top:10px">${s.quote_note}</p>` : ""}`;
   } catch (e) {
-    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（24h 分时段更新：盘前/盘中/盘后约 2 分钟一班、夜盘每 30 分钟，收盘后为收盘快照）。</p>';
+    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（24h 分时段更新：盘前/盘中/盘后约 1 分钟一班、夜盘每 30 分钟，收盘后为收盘快照）。</p>';
   }
 }
 
