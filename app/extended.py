@@ -116,14 +116,19 @@ def _chart_ext(ticker: str, session_key: str, now_et: datetime) -> dict | None:
 
 
 def fetch_extended(tickers: list[str], session_key: str,
-                   now_et: datetime) -> dict[str, dict]:
+                   now_et: datetime,
+                   quotes: dict[str, dict] | None = None) -> dict[str, dict]:
     """拉盘前/盘后价 → {ticker: {price, pct, src}}。失败/无数据返回 {}。
 
     session_key 只接受 "pre" / "post"；其余时段直接返回 {}。
+    quotes 复用：调用方已拉过 v7 quote 批量时把结果（{ticker: 原始行}）
+    传进来避免重复请求；传 {} 表示调用方已探明 v7 不可用——跳过 v7
+    探活、直接走 v8 chart 兜底（v7 返 401 需 crumb 时 chart 仍可用）。
     """
     if session_key not in ("pre", "post") or not tickers:
         return {}
-    quotes = _quote_batch(tickers)
+    if quotes is None:
+        quotes = _quote_batch(tickers)
     if quotes is None:
         # Yahoo 整体不可达（如本机环境）：立即放弃，不逐只兜底拖时间
         return {}

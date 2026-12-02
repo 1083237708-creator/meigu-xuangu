@@ -1,7 +1,14 @@
 """盘中快照生成器：只拉行情、不做分析 → intraday.json。
 
-腾讯美股批量行情（qt.gtimg.cn/q=us{TICKER}）拉股票池全部代码（约 130 只）。
-字段口径（~分隔，实测 73 字段）：[1]名称 [3]现价 [4]昨收 [6]成交量(股)
+价格源优先级（提速轮，2026-12-02）：Yahoo 优先、腾讯兜底——
+  ① Yahoo v7 quote 批量（一把拉全池 regularMarketPrice/昨收/量 +
+     preMarket/postMarket 字段，延长时段段复用同一批结果）；
+  ② v7 不可用（本机实测 401，需 crumb）时用 Yahoo v8 chart 最新
+     1 分钟 bar 收盘价补现价（复用 tf 分钟线拉取结果，不重复请求）；
+  ③ 两者都缺才回退腾讯批量行情（约 15 分钟延迟）。
+每行带 src 来源标注，整班标 price_source（yahoo / tencent_fallback）
+与 price_counts 分布；quote_note 按实际来源动态生成。
+腾讯字段口径（~分隔，实测 73 字段）：[1]名称 [3]现价 [4]昨收 [6]成交量(股)
 [32]涨跌幅% [37]成交额(美元) [46]英文名；涨跌幅以现价/昨收自算为准。
 产物 intraday.json：
   generated_at 生成时间（美东）/ generated_at_bj 生成时间（北京）
@@ -66,6 +73,17 @@ QUOTE_NOTE = ("行情源：腾讯美股行情（qt.gtimg.cn），可能较交易
               "成交额缺失时以现价×成交量近似；"
               "盘前/盘后延长时段价来自 Yahoo（行内小字标注），夜盘免费源无可靠"
               "覆盖、不提供夜盘价（不以盘后价冒充）。")
+
+QUOTE_NOTE_YAHOO = ("行情源：Yahoo Finance 实时报价（约 1 分钟级延迟，行内标注"
+                    "来源）；个别代码 Yahoo 缺失时以腾讯行情补（约 15 分钟延迟）；"
+                    "美股无单日涨跌幅限制，强势/弱势家数以单日 ±5% 计；"
+                    "成交额缺失时以现价×成交量近似；"
+                    "盘前/盘后延长时段价来自 Yahoo（行内小字标注），夜盘免费源"
+                    "无可靠覆盖、不提供夜盘价（不以盘后价冒充）。")
+
+# 行内来源标注（页面小字）：Yahoo 两条路线同为实时口径，腾讯为延迟口径
+SRC_LABEL = {"yahoo_v7": "Yahoo 实时", "yahoo_chart": "Yahoo 实时",
+             "tencent": "腾讯·约15分延迟"}
 
 # 美东四时段（本地时钟，zoneinfo 自动处理夏令/冬令时）
 _SEGMENTS = [
@@ -159,15 +177,69 @@ def fetch_quotes(tickers: list[str]) -> dict[str, list[str]]:
     return all_q
 
 
-def _build_tf(rows: list[dict]) -> tuple[dict, dict, dict]:
-    """多周期分时：返回 (tf, tf_series, tf_boards)。单只失败自动缺失。"""
+_YAHOO_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/120.0 Safari/537.36"}
+_YAHOO_HOSTS = ["https://query2.finance.yahoo.com",
+                "https://query1.finance.yahoo.com"]
+
+
+def _yahoo_v7_quotes(tickers: list[str]) -> dict[str, dict] | None:
+    """Yahoo v7 quote 批量（一把拉全池）→ {ticker: 原始行}；整体不可用返回 None。
+
+    符号按 Yahoo 口径转换（BRK.B → BRK-B），结果映射回原 ticker。
+    v7 现需 crumb/cookie（本机实测 401）：非 200 即判该批失败，两入口
+    都失败且无任何成功批 → None（上层走 v8 chart 兜底），绝不逐只死磕。
+    """
+    from app.intraday import yahoo_symbol
+
+    out: dict[str, dict] = {}
+    ok_any = False
+    for i in range(0, len(tickers), 60):
+        chunk = tickers[i:i + 60]
+        back = {yahoo_symbol(t): t for t in chunk}
+        got = None
+        for host in _YAHOO_HOSTS:
+            try:
+                r = requests.get(
+                    f"{host}/v7/finance/quote?symbols={','.join(back)}",
+                    headers=_YAHOO_UA, timeout=12)
+                if r.status_code == 200:
+                    got = (r.json().get("quoteResponse") or {}).get("result")
+                    if got is not None:
+                        break
+            except Exception:  # noqa: BLE001
+                continue
+        if got is None:
+            if not ok_any:
+                return None
+            continue
+        ok_any = True
+        for row in got:
+            sym = row.get("symbol")
+            if sym and back.get(sym):
+                out[back[sym]] = row
+    return out if ok_any else None
+
+
+def _fetch_tf_bars(tickers: list[str]) -> dict:
+    """全池分钟线一次拉取（5m/5d + 1m/1d）：chart 兜底价与 tf 信号共用。"""
+    from app import intraday as tfm
+
+    jobs = [(t, "5m", "5d") for t in tickers] + [(t, "1m", "1d") for t in tickers]
+    return tfm.fetch_many(jobs, workers=12)
+
+
+def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
+    """多周期分时：返回 (tf, tf_series, tf_boards)。单只失败自动缺失。
+
+    fetched 为 _fetch_tf_bars 的结果（与 chart 兜底价共用，不重复请求）。
+    """
     from app import intraday as tfm
 
     now_et = datetime.now(ET)
     tickers = [r["c"] for r in rows]
     by_t = {r["c"]: r for r in rows}
-    jobs = [(t, "5m", "5d") for t in tickers] + [(t, "1m", "1d") for t in tickers]
-    fetched = tfm.fetch_many(jobs, workers=12)
     series_set = {t for t in INDEX_BAR if t in by_t}
     series_set |= {r["c"] for r in sorted((r for r in rows if r["amount"]),
                                           key=lambda r: -r["amount"])[:30]}
@@ -206,7 +278,7 @@ def _build_tf(rows: list[dict]) -> tuple[dict, dict, dict]:
     def board(pred, limit=10):
         items = [{"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"],
                   "pct": by_t[t]["pct"], "res": tf[t].get("up_count"),
-                  "orb": tf[t]["orb"]["status"]}
+                  "orb": tf[t]["orb"]["status"], "src": by_t[t].get("src")}
                  for t in tf if pred(t)]
         return sorted(items, key=lambda x: -(x["pct"] or 0))[:limit]
 
@@ -215,7 +287,8 @@ def _build_tf(rows: list[dict]) -> tuple[dict, dict, dict]:
         "strong5": board(lambda t: tf[t]["cross5"]),
         "resonance": sorted(
             ({"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"], "pct": by_t[t]["pct"],
-              "res": tf[t].get("up_count"), "orb": tf[t]["orb"]["status"]}
+              "res": tf[t].get("up_count"), "orb": tf[t]["orb"]["status"],
+              "src": by_t[t].get("src")}
              for t in tf if (tf[t].get("up_count") or 0) >= 4),
             key=lambda x: (-(x["res"] or 0), -(x["pct"] or 0)))[:10],
     }
@@ -223,32 +296,99 @@ def _build_tf(rows: list[dict]) -> tuple[dict, dict, dict]:
 
 
 def build_snapshot() -> dict:
-    """拉全池行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。"""
+    """拉全池行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。
+
+    价格源优先级：Yahoo v7 批量 → Yahoo v8 chart 最新 1m bar → 腾讯。
+    Yahoo 两路全空才整班回退腾讯并标 price_source=tencent_fallback。
+    """
+    from app.extended import _num, _pctnum
+
     tickers = [u["ticker"] for u in UNIVERSE]
     t0 = time.time()
+    sess = session_info()
+
+    # ① Yahoo v7 quote 批量（整体不可用返回 None，不卡死）
+    yq: dict[str, dict] | None = None
+    try:
+        yq = _yahoo_v7_quotes(tickers)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] Yahoo v7 批量异常（走兜底）：{str(e)[:100]}", flush=True)
+    print(f"[info] Yahoo v7：{'命中 ' + str(len(yq)) + ' 只' if yq else '不可用'}",
+          flush=True)
+
+    # ② 腾讯批量（兜底源 + 昨收/量额补充）
     quotes = fetch_quotes(tickers)
+
+    # ③ 分钟线一次拉取（chart 兜底价与 tf 信号共用，失败整段为空）
+    fetched: dict = {}
+    try:
+        fetched = _fetch_tf_bars(tickers)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 分钟线拉取异常（缺失）：{str(e)[:100]}", flush=True)
+
+    # ④ 组装 rows：Yahoo v7 > Yahoo 1m 最新 bar > 腾讯
     rows: list[dict] = []
+    counts = {"yahoo_v7": 0, "yahoo_chart": 0, "tencent": 0}
     for t in tickers:
-        p = quotes.get(t)
-        if not p:
-            continue
-        price, prev = _f(p[3]), _f(p[4])
-        if price is None or price <= 0 or not prev:
+        tp = quotes.get(t)
+        tprev = _f(tp[4]) if tp else None
+        price = prev = vol = amt = None
+        src = None
+        yrow = (yq or {}).get(t)
+        if yrow:
+            price = _num(yrow.get("regularMarketPrice"))
+            prev = _num(yrow.get("regularMarketPreviousClose"))
+            if prev is None and price is not None:
+                chg = _pctnum(yrow.get("regularMarketChange"))
+                if chg is not None:
+                    prev = price - chg
+            vol = _num(yrow.get("regularMarketVolume"))
+            if price is None or not prev:
+                price = prev = vol = None
+            else:
+                src = "yahoo_v7"
+        if src is None:
+            bars1 = fetched.get((t, "1m"))
+            if bars1 and tprev:
+                cp = bars1[-1]["c"]
+                if cp and cp > 0:
+                    price, prev = cp, tprev
+                    src = "yahoo_chart"
+                    if tp:
+                        vol, amt = _f(tp[6]), _f(tp[37])
+                    if vol is None:
+                        last_day = datetime.fromtimestamp(
+                            bars1[-1]["ts"], ET).date()
+                        vol = sum(b["v"] for b in bars1
+                                  if datetime.fromtimestamp(
+                                      b["ts"], ET).date() == last_day) or None
+        if src is None and tp:
+            price, prev = _f(tp[3]), tprev
+            vol, amt = _f(tp[6]), _f(tp[37])
+            if price is not None and prev:
+                src = "tencent"
+        if src is None or price is None or price <= 0 or not prev:
             continue
         pct = (price / prev - 1) * 100
-        vol = _f(p[6])
-        amt = _f(p[37])
         if amt is None and vol is not None:
             amt = price * vol
+        counts[src] += 1
         u = BY_TICKER.get(t) or {}
         rows.append({
-            "c": t, "s": t, "n": u.get("name_cn") or p[1], "p": round(price, 2),
-            "pct": round(pct, 2),
+            "c": t, "s": t, "n": u.get("name_cn") or (tp[1] if tp else t),
+            "p": round(price, 2), "pct": round(pct, 2),
             "amount": int(amt) if amt is not None else None,
             "volume": int(vol) if vol is not None else None,
+            "src": SRC_LABEL[src],
         })
     if len(rows) < MIN_COUNT:
         raise RuntimeError(f"解析到 {len(rows)} 只 < {MIN_COUNT}，数据不足，放弃生成")
+    yahoo_n = counts["yahoo_v7"] + counts["yahoo_chart"]
+    price_source = "yahoo" if yahoo_n > 0 else "tencent_fallback"
+    quote_note = QUOTE_NOTE_YAHOO if price_source == "yahoo" else QUOTE_NOTE
+    print(f"[info] 价格来源分布：v7 {counts['yahoo_v7']} / chart "
+          f"{counts['yahoo_chart']} / 腾讯 {counts['tencent']} → {price_source}",
+          flush=True)
     up = sum(1 for r in rows if r["pct"] > 0)
     down = sum(1 for r in rows if r["pct"] < 0)
     by_t = {r["c"]: r for r in rows}
@@ -257,14 +397,15 @@ def build_snapshot() -> dict:
                for t in INDEX_BAR if t in by_t]
     by_pct = sorted(rows, key=lambda r: -r["pct"])
 
-    # —— 时段 + 延长时段价（仅盘前/盘后尝试 Yahoo，失败自动缺失不中断） ——
-    sess = session_info()
+    # —— 延长时段价（仅盘前/盘后；复用本班 v7 结果，失败自动缺失不中断） ——
     if sess["key"] in ("pre", "post"):
         try:
             from app.extended import fetch_extended
 
-            ext_map = fetch_extended([r["c"] for r in rows], sess["key"],
-                                     datetime.now(ET))
+            by_amt = sorted(rows, key=lambda r: -(r["amount"] or 0))
+            ext_map = fetch_extended([r["c"] for r in by_amt], sess["key"],
+                                     datetime.now(ET),
+                                     quotes=yq if yq is not None else {})
             for r in rows:
                 e = ext_map.get(r["c"])
                 if e:
@@ -286,19 +427,19 @@ def build_snapshot() -> dict:
         print(f"[warn] 新闻流拉取异常（缺失）：{str(e)[:100]}", flush=True)
         news = {"items": [], "note": "新闻流拉取失败（缺失）", "bullish_count": 0}
 
-    # —— 多周期分时（Yahoo 分钟线；失败整段缺失，不中断快照） ——
+    # —— 多周期分时（复用 ③ 的分钟线；失败整段缺失，不中断快照） ——
     from app.intraday import TF_NOTE
 
     tf, tf_series, tf_boards, tf_note = {}, {}, {}, TF_NOTE
     try:
-        tf, tf_series, tf_boards = _build_tf(rows)
+        tf, tf_series, tf_boards = _build_tf(rows, fetched)
         print(f"[info] 分时完成：信号 {len(tf)} 只，序列 {len(tf_series)} 只，"
               f"ORB 上破 {len(tf_boards['orb_up'])} / 5m 转强 "
               f"{len(tf_boards['strong5'])} / 共振 {len(tf_boards['resonance'])}",
               flush=True)
     except Exception as e:  # noqa: BLE001
-        print(f"[warn] 分时拉取异常（缺失）：{str(e)[:100]}", flush=True)
-        tf_note = f"分时数据拉取失败（缺失）：{str(e)[:80]}"
+        print(f"[warn] 分时组装异常（缺失）：{str(e)[:100]}", flush=True)
+        tf_note = f"分时数据组装失败（缺失）：{str(e)[:80]}"
 
     snap = {
         "generated_at": datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
@@ -321,7 +462,9 @@ def build_snapshot() -> dict:
                              key=lambda r: -r["amount"])[:50],
         "top_volume": sorted((r for r in rows if r["volume"] is not None),
                              key=lambda r: -r["volume"])[:30],
-        "quote_note": QUOTE_NOTE,
+        "price_source": price_source,
+        "price_counts": counts,
+        "quote_note": quote_note,
     }
     print(f"[info] 快照完成：解析 {len(rows)} 只，涨 {up} / 跌 {down}，"
           f"强势 {snap['surge_up']} / 弱势 {snap['surge_down']}，"

@@ -154,7 +154,7 @@ function intraCard(r, i, kind){
   return `<div class="card" onclick="openDetail('${r.s}')">
     <div class="rank">${i + 1}</div>
     <div class="grow"><div class="nm">${r.n}</div>
-    <div class="cd">${r.c} · 现价 ${fmt(r.p)} · 成交额 $${amtTxt(r.amount)}${r.ext ? `<br>${r.ext.label} <span style="color:var(--txt)">${fmt(r.ext.price)}</span> <span class="${cls(r.ext.pct)}">${sgn(r.ext.pct)}</span> <span style="font-size:10px">（${r.ext.src || "延长时段"}）</span>` : ""}</div></div>
+    <div class="cd">${r.c} · 现价 ${fmt(r.p)} · 成交额 $${amtTxt(r.amount)}${r.src ? ` <span style="font-size:10px">（${r.src}）</span>` : ""}${r.ext ? `<br>${r.ext.label} <span style="color:var(--txt)">${fmt(r.ext.price)}</span> <span class="${cls(r.ext.pct)}">${sgn(r.ext.pct)}</span> <span style="font-size:10px">（${r.ext.src || "延长时段"}）</span>` : ""}</div></div>
     ${right}</div>`;
 }
 async function loadIntra(force){
@@ -194,7 +194,7 @@ async function loadIntra(force){
     const tfCard = (x, i, extra) => `<div class="card" onclick="openDetail('${x.c}')">
       <div class="rank">${i + 1}</div>
       <div class="grow"><div class="nm">${x.n}</div>
-      <div class="cd">${x.c} · 现价 ${fmt(x.p)}${extra || ""}</div></div>
+      <div class="cd">${x.c} · 现价 ${fmt(x.p)}${x.src ? ` <span style="font-size:10px">（${x.src}）</span>` : ""}${extra || ""}</div></div>
       <div class="price"><div class="p">${fmt(x.p)}</div><div class="chg ${cls(x.pct)}">${sgn(x.pct)}</div></div></div>`;
     const tfList = (rows, extraFn) => rows && rows.length
       ? rows.map((x, i) => tfCard(x, i, extraFn ? extraFn(x) : "")).join("")
@@ -224,7 +224,7 @@ async function loadIntra(force){
       ${newsHtml}
       ${s.quote_note ? `<p class="muted" style="margin-top:10px">${s.quote_note}</p>` : ""}`;
   } catch (e) {
-    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（24h 分时段更新：盘前/盘中/盘后每 15 分钟、夜盘每 30 分钟，收盘后为收盘快照）。</p>';
+    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（24h 分时段更新：盘前/盘中/盘后约 2 分钟一班、夜盘每 30 分钟，收盘后为收盘快照）。</p>';
   }
 }
 

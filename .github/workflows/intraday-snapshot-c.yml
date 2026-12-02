@@ -1,0 +1,92 @@
+name: intraday-snapshot-c
+
+# 24h 分时段快照：只拉行情生成 intraday.json（内含 session 时段段与新闻流），
+# 下载上一次成功的日更（daily-site）产物作为基底，只替换 intraday.json 后重新部署。
+# 时段按美东时钟（脚本内 zoneinfo 判定）：盘前 04:00–09:30 / 盘中 09:30–16:00 /
+# 盘后 16:00–20:00 / 夜盘 20:00–04:00。cron 用 UTC 排班，需同时覆盖夏令（EDT=UTC-4）
+# 与冬令（EST=UTC-5）两套偏移：
+#   盘前 04:00 ET = 08:00 UTC(EDT) / 09:00 UTC(EST)
+#   盘中 09:30–16:00 ET = 13:30–20:00 UTC(EDT) / 14:30–21:00 UTC(EST)
+#   盘后 至 20:00 ET = 00:00 UTC 次日(EDT) / 01:00 UTC 次日(EST)
+#   夜盘 至 04:00 ET = 08:00 UTC(EDT) / 09:00 UTC(EST)
+# 提速（三路错峰，2026-12-02）：盘前/盘中/盘后由三条同构工作流错峰承担——
+# 本流（C，偏移 +4 分钟）与 A（偏移 0）、B（偏移 +2） 两路同构，每流在 5 分钟网格上触发，三路并集为约 1.7 分钟间隔
+# （分钟集 {0,5,...} ∪ {2,7,...} ∪ {4,9,...} 两两不重叠，最大间隔 2 分钟）。
+# 三路共用 pages 并发组串行部署，每班都从日更基底生成全新快照，不会回滚出旧数据。
+# 夜盘维持单路（仅 A 流）每 30 分钟，本流不带夜盘班次。
+# 实际下限受单班构建+部署耗时（约 2–4 分钟）约束，GitHub 免费 cron 还可能迟到/跳班。
+on:
+  schedule:
+    - cron: "4,9,14,19,24,29,34,39,44,49,54,59 8-23 * * 1-5"
+    - cron: "4,9,14,19,24,29,34,39,44,49,54,59 0-1 * * 2-6"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+# 与 daily-site 共用同一组，避免两个部署互相覆盖
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Find latest successful daily-site run
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RID=$(gh api "repos/${{ github.repository }}/actions/workflows/daily-site.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          echo "run_id=$RID" >> "$GITHUB_OUTPUT"
+          if [ -z "$RID" ]; then echo "尚无成功的日更运行，本次跳过（不部署空站）"; fi
+
+      - name: Download base site artifact
+        if: steps.base.outputs.run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site
+          gh run download ${{ steps.base.outputs.run_id }} -n github-pages -D /tmp/base-artifact
+          tar -xf /tmp/base-artifact/artifact.tar -C site
+          ls site | head
+
+      - name: Guard base data
+        if: steps.base.outputs.run_id != ''
+        run: |
+          N=$(ls site/data/*.json 2>/dev/null | wc -l)
+          echo "基底逐股 JSON 数量：$N"
+          if [ "$N" -lt 100 ]; then echo "基底数据不完整（<$N），跳过本次部署"; echo "SKIP=1" >> "$GITHUB_ENV"; fi
+
+      - name: Build intraday snapshot
+        if: steps.base.outputs.run_id != '' && env.SKIP != '1'
+        run: python tools/build_intraday.py --out site
+
+      - name: Upload Pages artifact
+        if: steps.base.outputs.run_id != '' && env.SKIP != '1'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        if: steps.base.outputs.run_id != '' && env.SKIP != '1'
+        uses: actions/deploy-pages@v4
