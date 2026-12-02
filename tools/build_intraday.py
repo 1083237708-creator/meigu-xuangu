@@ -20,6 +20,11 @@
 延长时段价：腾讯 73 字段实测无盘前/盘后价字段，故走 Yahoo（app/extended.py，
 仅 GitHub Actions 出口可用，本机不可达时自动缺失）；夜盘免费源无覆盖，
 overnight_price_available 恒 False，严禁用盘后价冒充夜盘价。
+多周期分时（tf / tf_series / tf_boards）：分钟线走 Yahoo v8 chart
+（app/intraday.py，本机实测可用；腾讯分钟端点对美股只回日线粒度已弃用）：
+全池每只算 1m/5m/15m/30m/60m 五档趋势灯（EMA9/21）+ 各档 VWAP 位置 +
+ORB 开盘区间状态 + 5m RSI + 杀戮区 FVG；15m/30m/60m 由 5m 重采样
+（resampled_from=5m）。个股分时序列只带 5 只 ETF + 成交额 Top 30。
 数据护栏：解析到的股票 < MIN_COUNT（默认 80）只 → 报错退出、不写文件。
 用法：python tools/build_intraday.py [--out site] [--min-count 80]
 可被 build_site.py import：build_snapshot() 返回 dict，write_snapshot() 落盘。
@@ -154,6 +159,69 @@ def fetch_quotes(tickers: list[str]) -> dict[str, list[str]]:
     return all_q
 
 
+def _build_tf(rows: list[dict]) -> tuple[dict, dict, dict]:
+    """多周期分时：返回 (tf, tf_series, tf_boards)。单只失败自动缺失。"""
+    from app import intraday as tfm
+
+    now_et = datetime.now(ET)
+    tickers = [r["c"] for r in rows]
+    by_t = {r["c"]: r for r in rows}
+    jobs = [(t, "5m", "5d") for t in tickers] + [(t, "1m", "1d") for t in tickers]
+    fetched = tfm.fetch_many(jobs, workers=12)
+    series_set = {t for t in INDEX_BAR if t in by_t}
+    series_set |= {r["c"] for r in sorted((r for r in rows if r["amount"]),
+                                          key=lambda r: -r["amount"])[:30]}
+    tf: dict = {}
+    tf_series: dict = {}
+    for t in tickers:
+        bars5 = fetched.get((t, "5m"))
+        if not bars5:
+            continue
+        bars1 = fetched.get((t, "1m"))
+        bars15 = tfm.resample(bars5, 15)
+        bars30 = tfm.resample(bars5, 30)
+        bars60 = tfm.resample(bars5, 60)
+        price = by_t[t]["p"]
+        sig = tfm.tf_signal({"1m": bars1, "5m": bars5, "15m": bars15,
+                             "30m": bars30, "60m": bars60}, price)
+        closes5 = [b["c"] for b in bars5]
+        entry = dict(sig)
+        entry["orb"] = tfm.orb_status(bars5, price, now_et)
+        entry["rsi5"] = tfm.rsi_last(closes5)
+        entry["cross5"] = tfm.cross_up_recent(closes5)
+        entry["kz_fvg"] = tfm.minute_fvg(bars5)
+        tf[t] = entry
+        if t in series_set:
+            ser = {"src": {"1m": "Yahoo原生", "5m": "Yahoo原生",
+                           "15m": "resampled_from_5m", "30m": "resampled_from_5m",
+                           "60m": "resampled_from_5m"}}
+            if bars1:
+                ser["1m"] = tfm.trim_series(bars1, 390, regular_only=True)
+            ser["5m"] = tfm.trim_series(bars5, 200)
+            ser["15m"] = tfm.trim_series(bars15, 160)
+            ser["30m"] = tfm.trim_series(bars30, 110)
+            ser["60m"] = tfm.trim_series(bars60, 100)
+            tf_series[t] = ser
+
+    def board(pred, limit=10):
+        items = [{"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"],
+                  "pct": by_t[t]["pct"], "res": tf[t].get("up_count"),
+                  "orb": tf[t]["orb"]["status"]}
+                 for t in tf if pred(t)]
+        return sorted(items, key=lambda x: -(x["pct"] or 0))[:limit]
+
+    boards = {
+        "orb_up": board(lambda t: tf[t]["orb"]["status"] == "上破"),
+        "strong5": board(lambda t: tf[t]["cross5"]),
+        "resonance": sorted(
+            ({"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"], "pct": by_t[t]["pct"],
+              "res": tf[t].get("up_count"), "orb": tf[t]["orb"]["status"]}
+             for t in tf if (tf[t].get("up_count") or 0) >= 4),
+            key=lambda x: (-(x["res"] or 0), -(x["pct"] or 0)))[:10],
+    }
+    return tf, tf_series, boards
+
+
 def build_snapshot() -> dict:
     """拉全池行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。"""
     tickers = [u["ticker"] for u in UNIVERSE]
@@ -218,12 +286,30 @@ def build_snapshot() -> dict:
         print(f"[warn] 新闻流拉取异常（缺失）：{str(e)[:100]}", flush=True)
         news = {"items": [], "note": "新闻流拉取失败（缺失）", "bullish_count": 0}
 
+    # —— 多周期分时（Yahoo 分钟线；失败整段缺失，不中断快照） ——
+    from app.intraday import TF_NOTE
+
+    tf, tf_series, tf_boards, tf_note = {}, {}, {}, TF_NOTE
+    try:
+        tf, tf_series, tf_boards = _build_tf(rows)
+        print(f"[info] 分时完成：信号 {len(tf)} 只，序列 {len(tf_series)} 只，"
+              f"ORB 上破 {len(tf_boards['orb_up'])} / 5m 转强 "
+              f"{len(tf_boards['strong5'])} / 共振 {len(tf_boards['resonance'])}",
+              flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 分时拉取异常（缺失）：{str(e)[:100]}", flush=True)
+        tf_note = f"分时数据拉取失败（缺失）：{str(e)[:80]}"
+
     snap = {
         "generated_at": datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
         "generated_at_bj": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S 北京"),
         "mode": "live",
         "session": sess,
         "news": news,
+        "tf": tf,
+        "tf_series": tf_series,
+        "tf_boards": tf_boards,
+        "tf_note": tf_note,
         "indices": indices,
         "breadth": {"total": len(rows), "up": up, "down": down,
                     "flat": len(rows) - up - down},

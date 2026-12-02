@@ -4,10 +4,11 @@
 VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物均注明。
 产物：
   site/data/<TICKER>.json  每只一个独立文件（快照 + 130 日 K 线含 FVG 区间
-                            标注 + 综合评分/分项/共振/形态/战法/四论/关键价位
-                            + FVG 列表；评分榜 Top 50 另有 insider 内部人
-                            交易汇总、short 做空量占比、news 近 30 天 8-K
-                            申报列表三段特色数据）
+                            标注、量价分布 POC/VAH/VAL 与斐波位叠加层、RVOL
+                            量柱分档 + 综合评分/分项/共振/形态/战法/SMC 结构/
+                            关键价位 + FVG 列表 + 量价分布/斐波与背离/枢轴/
+                            AVWAP；评分榜 Top 50 另有 insider 内部人交易汇总、
+                            short 做空量占比、news 近 30 天 8-K 申报列表）
   site/index.json          搜索索引（代码/中英文名/评分/现价/涨跌幅）+
                             评分榜 Top 50 + 指数条（ETF 代理）数据
   site/index.html          搜索优先的手机单页站（模板 tools/site_index_template.html）
@@ -78,11 +79,16 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
     for z in fvg_zones:
         fvgz.append({"t": z["type"], "top": z["top"], "bottom": z["bottom"],
                      "from": date_to_i.get(z["date"], 0), "status": z["status"]})
+    # RVOL（相对成交量）：当日量 / 此前 20 日均量（量柱分档着色用，≥2 倍异色）
+    vol = df["volume"]
+    base = vol.rolling(20).mean().shift(1)
+    rvol = (vol / base).where(base > 0)
     return {
         "d": [d.strftime("%m-%d") for d in tail["date"]],
         "o": [_r2(x) for x in tail["open"]], "h": [_r2(x) for x in tail["high"]],
         "l": [_r2(x) for x in tail["low"]], "c": [_r2(x) for x in tail["close"]],
         "v": [int(x) for x in tail["volume"]],
+        "rvol": [(_r2(rvol.loc[i]) if rvol.loc[i] == rvol.loc[i] else None) for i in idx],
         "ma5": arr(ma[5]), "ma10": arr(ma[10]), "ma20": arr(ma[20]), "ma60": arr(ma[60]),
         "fvgz": fvgz,
     }
@@ -97,7 +103,8 @@ def _process_one(ticker: str):
         r = analyze(ticker, count=400)
         df = data_mod.get_bars(ticker, count=400)
         last = df.iloc[-1]
-        th = r["theories"]
+        st = r["structure"]
+        ui = r["us_ind"]
         fvg = r["fvg"]
         rec = {
             "code": ticker, "name": r["name_cn"], "name_en": r["name_en"],
@@ -107,7 +114,7 @@ def _process_one(ticker: str):
             "low": _r2(last["low"]), "vol": int(last["volume"]),
             "chg5": _pct(df["close"], 5), "chg20": _pct(df["close"], 20),
             "score": {"c": r["score"]["composite"], "p": r["score"]["pattern_score"],
-                      "t": r["score"]["tech_score"], "th": r["score"]["theory_score"],
+                      "t": r["score"]["tech_score"], "st": r["score"]["structure_score"],
                       "lean": r["score"]["lean"], "action": r["score"]["action_ref"],
                       "risk": r["score"].get("risk_note", "")},
             "res": {"bull": r["resonance"]["bull"], "bear": r["resonance"]["bear"],
@@ -123,23 +130,18 @@ def _process_one(ticker: str):
                      for h in r["patterns"]["hits"]],
             "pat_bull": r["patterns"]["bullish"], "pat_bear": r["patterns"]["bearish"],
             "strats": r["strategies"]["hits"],
-            "th": [
-                {"k": "缠论", "d": th["chan"]["dir"], "txt": th["chan"].get("summary", ""),
-                 "x": " · ".join(x for x in [
-                     f"买卖点：{th['chan']['bsp']['type']}" if th["chan"].get("bsp") else "",
-                     f"中枢 {th['chan']['zs']['zd']}~{th['chan']['zs']['zg']}" if th["chan"].get("zs") else ""] if x)},
-                {"k": "江恩", "d": th["gann"]["dir"], "txt": th["gann"].get("summary", ""),
-                 "x": " · ".join(x for x in [
-                     f"下一变盘窗口约 {th['gann']['next_window_date']}" if th["gann"].get("next_window_date") else "",
-                     f"九方图关键位 压力 {th['gann']['sq9_key_resistance']} / 支撑 {th['gann']['sq9_key_support']}"
-                     if th["gann"].get("sq9_key_resistance") or th["gann"].get("sq9_key_support") else "",
-                     f"八分法 50% 位 {th['gann']['mid_50pct']}" if th["gann"].get("mid_50pct") else ""] if x)},
-                {"k": "道氏", "d": th["dow"]["dir"], "txt": th["dow"].get("summary", ""),
-                 "x": " · ".join(x for x in [
-                     f"结构：{th['dow']['state']}" if th["dow"].get("state") else "",
-                     f"反转触发位 {th['dow']['reversal_price']}" if th["dow"].get("reversal_price") else ""] if x)},
-                {"k": "波浪", "d": th["wave"]["dir"], "txt": th["wave"].get("label", "")},
-            ],
+            "smc": {"d": st["dir"], "score": st["score"], "state": st["state"],
+                    "summary": st["summary"],
+                    "event": st["event"], "sweep": st["sweep"], "zone": st["zone"],
+                    "ema": st["ema"], "adx": st["adx"], "vwap": st["vwap"],
+                    "obs": st["order_blocks"]},
+            "vp": ui["vp"],
+            "fib": ui["fib"],
+            "div": ui["div"],
+            "piv": ui["pivots"],
+            "avwap": ui["avwap"],
+            "rvol": ui["rvol"],
+            "st_line": (ui["supertrend"] or {}).get("line"),
             "inds": [{"n": i["name"], "f": i["family"], "d": i["dir"], "txt": i["text"]}
                      for i in r["indicators"]["list"]],
             "fvg": {"list": fvg["list"], "counts": fvg["counts"],
@@ -151,6 +153,14 @@ def _process_one(ticker: str):
                                      if fvg["nearest_bear"] else None)},
             "k": _build_chart(data_mod, ticker, fvg["zones"]),
         }
+        if rec["k"] is not None:
+            # 图表叠加层数据：量价分布线与斐波位（模板图层开关控制显隐）
+            if ui["vp"]:
+                rec["k"]["vp"] = {"poc": ui["vp"]["poc"], "vah": ui["vp"]["vah"],
+                                  "val": ui["vp"]["val"]}
+            if ui["fib"]:
+                rec["k"]["fib"] = [lv for _pct, lv in ui["fib"]["levels"]
+                                   if _pct in (23.6, 38.2, 50.0, 61.8, 78.6)]
         if rec["k"] is None:
             return ticker, None, "K线不足"
         return ticker, rec, None
@@ -357,6 +367,8 @@ def main() -> None:
             "session": bi.session_info(),
             "news": {"items": [], "note": "收盘派生快照未附新闻流（缺失），"
                                           "新闻见盘中快照与个股详情"},
+            "tf": {}, "tf_series": {}, "tf_boards": {},
+            "tf_note": "收盘派生快照未附分时数据（缺失），分时见盘中快照",
             "indices": [{"code": i["code"], "name": i["name"],
                          "close": i["close"], "chg": i["chg"]} for i in indices],
             "breadth": {"total": len(rows),

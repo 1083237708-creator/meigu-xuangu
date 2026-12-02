@@ -3,7 +3,10 @@
 
 每个注册指标输出：最新值摘要 + 状态判定（dir: 1 多 / 0 中性 / -1 空 + 一句话）。
 技术分 = 全部成功计算的指标 dir 的加权平均映射到 0-100。
-另含自研「神奇九转」（TD 序列 Setup 计数，通达信/同花顺口径）。
+另含自研 DeMark Sequential（TD 序列，美国分析师 Tom DeMark 提出；
+中文市场俗称「神奇九转」，本仓按来源标注为 DeMark Sequential）。
+TV 社区热门指标增补（公开公式自实现，见 app/tv_indicators.py）：
+Williams Vix Fix、QQE MOD、Ehlers ITL / MAMA-FAMA、TEMA 带。
 底座库 pandas-ta-classic 官方指标总数 224 个；本模块实际计算并给出状态判定的
 指标以运行时注册表成功数为准（见 count 字段），不虚报。
 """
@@ -28,12 +31,12 @@ def _col(df: pd.DataFrame, prefix: str):
     return None
 
 
-# ---------------- 神奇九转（TD Setup，自研） ----------------
+# ---------------- DeMark Sequential（TD 序列，自研） ----------------
 
 def td_sequential(df: pd.DataFrame) -> dict:
-    """通达信/同花顺神奇九转口径：
-    下降结构（买入 Setup）：连续 9 根收盘价 < 4 根前收盘价 → 计数到 9 完成；
-    上升结构（卖出 Setup）：连续 9 根收盘价 > 4 根前收盘价 → 计数到 9 完成。
+    """DeMark Sequential 的 Setup 计数（Tom DeMark，公开方法）：
+    买入 Setup：连续 9 根收盘价 < 4 根前收盘价 → 计数到 9 完成；
+    卖出 Setup：连续 9 根收盘价 > 4 根前收盘价 → 计数到 9 完成。
     完善判定（买入）：第 8 或第 9 根的最低价 <= 第 6、7 根最低价。
     """
     c = df["close"].values
@@ -59,15 +62,15 @@ def td_sequential(df: pd.DataFrame) -> dict:
         if idx >= 8:
             perfected = bool(min(lows[idx], lows[idx - 1]) <= min(lows[idx - 3], lows[idx - 2]))
     if buy_done and not sell_done:
-        d, txt = 1, f"下降九转完成（计数 {last_buy}）" + ("，且结构完善" if perfected else "") + "，下跌动能衰竭信号"
+        d, txt = 1, f"TD 买入 Setup 完成（计数 {last_buy}）" + ("，且结构完善" if perfected else "") + "，下跌动能衰竭信号"
     elif sell_done and not buy_done:
-        d, txt = -1, f"上升九转完成（计数 {last_sell}），上涨动能衰竭信号"
+        d, txt = -1, f"TD 卖出 Setup 完成（计数 {last_sell}），上涨动能衰竭信号"
     elif last_buy >= 5:
-        d, txt = 0, f"下降九转进行中（{last_buy}/9）"
+        d, txt = 0, f"TD 买入 Setup 进行中（{last_buy}/9）"
     elif last_sell >= 5:
-        d, txt = 0, f"上升九转进行中（{last_sell}/9）"
+        d, txt = 0, f"TD 卖出 Setup 进行中（{last_sell}/9）"
     else:
-        d, txt = 0, f"九转计数 买{last_buy}/卖{last_sell}，无结构完成"
+        d, txt = 0, f"TD 计数 买{last_buy}/卖{last_sell}，无 Setup 完成"
     return {"dir": d, "text": txt, "buy_count": last_buy, "sell_count": last_sell,
             "buy_done": buy_done, "sell_done": sell_done, "perfected": perfected}
 
@@ -199,6 +202,36 @@ def _reg(df: pd.DataFrame):
                 return d, f"价{'上' if d > 0 else '下'} {name} ({line:.2f})", f"{name}={line:.2f}"
             return f
         add(key, "趋势", f"{name}均线", make())
+
+    def f_ema921():
+        e9 = c.ewm(span=9, adjust=False).mean()
+        e21 = c.ewm(span=21, adjust=False).mean()
+        v9, v21, price = _last(e9), _last(e21), _last(c)
+        d = 1 if v9 > v21 else -1
+        cross = ""
+        if len(c) > 2 and (e9.iloc[-2] - e21.iloc[-2]) * (v9 - v21) < 0:
+            cross = "，刚" + ("金叉" if d > 0 else "死叉")
+        return d, f"EMA9 {v9:.2f} {'上' if d > 0 else '下'} EMA21 {v21:.2f}，价{'上' if price > v9 else '下'}EMA9{cross}", f"EMA9={v9:.2f}"
+    add("ema921", "趋势", "EMA 9/21", f_ema921)
+
+    # TV 社区指标（公开公式自实现，app/tv_indicators.py）
+    def f_itl():
+        from .tv_indicators import ehlers_itl
+        r = ehlers_itl(df)
+        return r["dir"], r["text"], r["value"]
+    add("itl", "趋势", "Ehlers瞬时趋势线ITL", f_itl)
+
+    def f_mama():
+        from .tv_indicators import ehlers_mama
+        r = ehlers_mama(df)
+        return r["dir"], r["text"], r["value"]
+    add("mama", "趋势", "Ehlers MAMA/FAMA", f_mama)
+
+    def f_tema_band():
+        from .tv_indicators import tema_band
+        r = tema_band(df)
+        return r["dir"], r["text"], r["value"]
+    add("tema_band", "趋势", "TEMA带(9/21)", f_tema_band)
 
     # 动量类
     def f_rsi():
@@ -337,6 +370,12 @@ def _reg(df: pd.DataFrame):
         return d, f"Fisher {f_:.2f}", ""
     add("fisher", "动量", "Fisher变换", f_fisher)
 
+    def f_qqe():
+        from .tv_indicators import qqe_mod
+        r = qqe_mod(df)
+        return r["dir"], r["text"], r["value"]
+    add("qqe", "动量", "QQE MOD", f_qqe)
+
     def f_rvi():
         r = ta.rvi(c, h, l, length=10)
         rvi_ = _last(_col(r, "RVI")) if hasattr(r, "columns") else _last(r)
@@ -463,7 +502,13 @@ def _reg(df: pd.DataFrame):
     def f_td9():
         r = td_sequential(df)
         return r["dir"], r["text"], f"买{r['buy_count']}/卖{r['sell_count']}"
-    add("td9", "反转", "神奇九转(TD序列)", f_td9)
+    add("td9", "反转", "DeMark Sequential（TD 序列）", f_td9)
+
+    def f_wvf():
+        from .tv_indicators import williams_vix_fix
+        r = williams_vix_fix(df)
+        return r["dir"], r["text"], r["value"]
+    add("wvf", "反转", "Williams Vix Fix", f_wvf)
 
     def f_bias():
         ma20 = c.rolling(20).mean()

@@ -1,15 +1,13 @@
-"""评分层：形态分 / 技术分 / 共振 / 综合评分 / 关键价位。
-（引擎思路移植自 duowei-quant 仓库，本仓复制后独立维护，不跨仓 import。）
+"""评分层：形态分 / 技术分 / 结构分 / 共振 / 综合评分 / 关键价位。
+（2026-12-02 改版：美股站改用美股交易员主流体系——结构分量由 SMC 市场
+结构 + 趋势层（app/structure.py）给出，替代原缠论/江恩/道氏/波浪「四论」。）
 
-综合评分：无资金数据时 = 0.30×形态分 + 0.35×技术分 + 0.35×理论分（四论 dir 均值映射）；
-v2 有资金分时 = 0.25×形态 + 0.30×技术 + 0.30×理论 + 0.15×资金——资金（新浪超大单口径）
-与既有来源同量级（单一来源不主导结论），从其余三项等比例让出权重。
-共振：14 个投票源（4 理论 + 5 指标家族 + 形态 + 战法 + 中期均线 + 20日动量 + 量能趋势），
-v2 资金方向可用时 +1 = 15 源。
+综合评分 = 0.30×形态分 + 0.35×技术分 + 0.35×结构分。
+共振 15 个投票源：SMC 市场结构、EMA 排列、5 个指标家族、形态、战法、
+中期均线、20 日动量、量能趋势、VWAP 位置、价值区位置、Supertrend。
+急跌封顶保留：近 5 日跌幅 ≥12% 时综合分封顶 52。
 """
 from __future__ import annotations
-
-import numpy as np
 
 
 def pattern_score(patterns: dict) -> int:
@@ -28,8 +26,15 @@ def _family_dir(indicators: dict, fam: str) -> int:
     return 1 if s > 0 else (-1 if s < 0 else 0)
 
 
-def resonance(df, patterns: dict, indicators: dict, theories: dict, strategies: dict,
-              capital: dict | None = None) -> dict:
+def _ind_dir(indicators: dict, key: str) -> int:
+    for i in indicators["list"]:
+        if i["key"] == key:
+            return int(i["dir"])
+    return 0
+
+
+def resonance(df, patterns: dict, indicators: dict, structure: dict,
+              strategies: dict, us_ind: dict | None = None) -> dict:
     ma20 = df["close"].rolling(20).mean().iloc[-1]
     ma60 = df["close"].rolling(60).mean().iloc[-1]
     price = float(df["close"].iloc[-1])
@@ -41,18 +46,24 @@ def resonance(df, patterns: dict, indicators: dict, theories: dict, strategies: 
     vol_dir = 1 if (vol5 > vol20 and chg5 > 0) else (-1 if (vol5 > vol20 and chg5 < 0) else 0)
     pat_dir = 1 if patterns["bullish"] > patterns["bearish"] else (-1 if patterns["bearish"] > patterns["bullish"] else 0)
     strat_dir = 1 if strategies["hit_count"] >= 1 else 0
+    ema_align = (structure.get("ema") or {}).get("align", 0)
+    ema_dir = 1 if ema_align > 0 else (-1 if ema_align < 0 else 0)
+    vwap_dir = (structure.get("vwap") or {}).get("dir", 0)
+    vp_dir = 0
+    if us_ind and us_ind.get("vp"):
+        pos = us_ind["vp"]["pos"]
+        vp_dir = 1 if pos == "价值区上方" else (-1 if pos == "价值区下方" else 0)
     voters = {
-        "缠论": theories["chan"]["dir"], "江恩": theories["gann"]["dir"],
-        "道氏": theories["dow"]["dir"], "波浪": theories["wave"]["dir"],
+        "市场结构SMC": structure.get("dir", 0),
+        "EMA排列": ema_dir,
         "趋势家族": _family_dir(indicators, "趋势"), "动量家族": _family_dir(indicators, "动量"),
         "波动家族": _family_dir(indicators, "波动"), "量能家族": _family_dir(indicators, "量能"),
         "反转家族": _family_dir(indicators, "反转"),
         "形态": pat_dir, "战法": strat_dir, "中期均线": ma_trend,
         "20日动量": mom_dir, "量能趋势": vol_dir,
+        "VWAP位置": vwap_dir, "价值区位置": vp_dir,
+        "Supertrend": _ind_dir(indicators, "supertrend"),
     }
-    # v2：资金作为第 15 个共振来源（方向来自新浪超大单资金分；缺失则不计入，保持 14 源）
-    if capital and capital.get("dir") is not None:
-        voters["资金"] = capital["dir"]
     bull = sum(1 for v in voters.values() if v > 0)
     bear = sum(1 for v in voters.values() if v < 0)
     return {"total": len(voters), "bull": bull, "bear": bear,
@@ -60,34 +71,46 @@ def resonance(df, patterns: dict, indicators: dict, theories: dict, strategies: 
             "text": f"{bull} 多 / {bear} 空 / {len(voters) - bull - bear} 中性（共 {len(voters)} 源）"}
 
 
-def key_levels(df, theories: dict) -> dict:
+def key_levels(df, structure: dict | None = None, us_ind: dict | None = None,
+               fvg: dict | None = None) -> dict:
     price = float(df["close"].iloc[-1])
     supports, resistances = [], []
     ma20 = float(df["close"].rolling(20).mean().iloc[-1])
     ma60 = float(df["close"].rolling(60).mean().iloc[-1])
     for label, val in [("MA20", ma20), ("MA60", ma60)]:
         (supports if val < price else resistances).append((label, round(val, 2)))
-    chan, gann = theories["chan"], theories["gann"]
-    if chan.get("zs"):
-        for label, val in [("中枢下沿ZD", chan["zs"]["zd"]), ("中枢上沿ZG", chan["zs"]["zg"])]:
-            (supports if val < price else resistances).append((label, val))
-    if gann.get("line_1x1") and abs(gann["line_1x1"] / price - 1) < 0.25:
-        (supports if gann["line_1x1"] < price else resistances).append(("江恩1x1线", gann["line_1x1"]))
-    for k, val in (gann.get("eighths") or {}).items():
-        (supports if val < price else resistances).append((f"八分法{k}", val))
-    for th, val in (gann.get("sq9_support") or {}).items():
-        if val and val < price:
-            supports.append((f"九方图-{th}°", val))
-    for th, val in (gann.get("sq9_resistance") or {}).items():
-        if val and val > price:
-            resistances.append((f"九方图+{th}°", val))
+    extra: list[tuple[str, float]] = []
+    if us_ind:
+        piv = us_ind.get("pivots") or {}
+        for label, key in [("枢轴S1", "s1"), ("枢轴S2", "s2"), ("枢轴R1", "r1"), ("枢轴R2", "r2")]:
+            if piv.get(key):
+                extra.append((label, piv[key]))
+        vp = us_ind.get("vp") or {}
+        for label, key in [("价值区下沿VAL", "val"), ("量价POC", "poc"), ("价值区上沿VAH", "vah")]:
+            if vp.get(key):
+                extra.append((label, vp[key]))
+        fib = us_ind.get("fib") or {}
+        for pct, val in (fib.get("levels") or []):
+            if pct in (38.2, 50.0, 61.8):
+                extra.append((f"斐波{pct}%", val))
+        for a in (us_ind.get("avwap") or []):
+            extra.append((f"AVWAP（锚{a['anchor']}）", a["avwap"]))
+    if structure and structure.get("zone"):
+        extra.append(("区间均衡线EQ", structure["zone"]["eq"]))
+    if fvg:
+        if fvg.get("nearest_bull"):
+            extra.append(("看涨FVG上沿", fvg["nearest_bull"]["top"]))
+        if fvg.get("nearest_bear"):
+            extra.append(("看跌FVG下沿", fvg["nearest_bear"]["bottom"]))
+    for label, val in extra:
+        if val and abs(val / price - 1) < 0.30:
+            (supports if val < price else resistances).append((label, round(float(val), 2)))
     recent = df.tail(60)
     supports.append(("近60日低点", round(float(recent["low"].min()), 2)))
     resistances.append(("近60日高点", round(float(recent["high"].max()), 2)))
     supports = sorted(set(supports), key=lambda x: -x[1])
     resistances = sorted(set(resistances), key=lambda x: x[1])
     sup = supports[0] if supports else (None, round(price * 0.92, 2))
-    # 目标位跳过贴得太近的压力（<1.5%），取更有意义的下一档
     res_candidates = [r for r in resistances if r[1] >= price * 1.015] or resistances
     res = res_candidates[0] if res_candidates else (None, round(price * 1.08, 2))
     stop = round(sup[1] * 0.98, 2)
@@ -98,18 +121,11 @@ def key_levels(df, theories: dict) -> dict:
             "all_supports": supports[:5], "all_resistances": resistances[:5]}
 
 
-def composite(patterns: dict, indicators: dict, theories: dict, strategies: dict, df,
-              capital_score: int | None = None) -> dict:
+def composite(patterns: dict, indicators: dict, structure: dict, strategies: dict, df) -> dict:
     p_score = pattern_score(patterns)
     t_score = indicators["tech_score"]
-    theory_dirs = [theories[k]["dir"] for k in ("chan", "gann", "dow", "wave")]
-    theory_score = int(round((float(np.mean(theory_dirs)) + 1) / 2 * 100))
-    if capital_score is not None:
-        # v2 四分量：资金占 0.15（与单一理论/家族同量级），其余三项等比例让权
-        total = int(round(0.25 * p_score + 0.30 * t_score + 0.30 * theory_score
-                          + 0.15 * capital_score))
-    else:
-        total = int(round(0.30 * p_score + 0.35 * t_score + 0.35 * theory_score))
+    s_score = int(structure.get("score", 50))
+    total = int(round(0.30 * p_score + 0.35 * t_score + 0.35 * s_score))
     if strategies["hit_count"] >= 2:
         total = min(100, total + 3)
     # 短线暴跌风控：近 5 日跌幅 ≥12% 时综合分封顶 52（结构未修复前不给偏多评级）
@@ -128,6 +144,5 @@ def composite(patterns: dict, indicators: dict, theories: dict, strategies: dict
         lean, action = "中性偏空", "回避（结构略偏空）"
     else:
         lean, action = "偏空", "回避（偏空结构）"
-    return {"pattern_score": p_score, "tech_score": t_score, "theory_score": theory_score,
-            "capital_score": capital_score,
+    return {"pattern_score": p_score, "tech_score": t_score, "structure_score": s_score,
             "composite": total, "lean": lean, "action_ref": action, "risk_note": risk_note}

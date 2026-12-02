@@ -49,8 +49,8 @@ def s_oversold_rebound(df: pd.DataFrame) -> dict:
     td = td_sequential(df)
     no_new_low = float(df["low"].iloc[-1]) >= float(df["low"].iloc[-2])
     hit = td["buy_done"] and no_new_low
-    return {"hit": bool(hit), "values": {"九转买计数": td["buy_count"], "九转完成": td["buy_done"], "今日未创新低": bool(no_new_low)},
-            "desc": "神奇九转下降结构9完成（近3日）且次日不创新低"}
+    return {"hit": bool(hit), "values": {"TD买入计数": td["buy_count"], "TD Setup完成": td["buy_done"], "今日未创新低": bool(no_new_low)},
+            "desc": "DeMark TD 买入 Setup 9 完成（近3日）且次日不创新低"}
 
 
 def s_trend_confirm34(df: pd.DataFrame) -> dict:

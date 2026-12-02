@@ -1,8 +1,11 @@
 """个股综合分析入口：analyze(ticker) → 结构化结果 dict。
 
-组合：形态（蜡烛/均线/底部）+ 指标状态（pandas-ta-classic 注册表）+
-四论（缠论/江恩/道氏/波浪）+ 九式战法 → 综合评分与共振（引擎思路移植自
-duowei-quant）；另加美股专属 FVG（公允价值缺口）自算段。
+组合（2026-12-02 改版，美股交易员主流体系）：形态（蜡烛/均线/底部）+
+指标状态（pandas-ta-classic 注册表 + TV 社区指标）+ 结构层（SMC 市场
+结构 + EMA/ADX/VWAP 趋势层）+ 美股指标补强（量价分布/斐波/背离/枢轴/
+AVWAP）+ 九式战法 → 综合评分（形态 30% + 技术 35% + 结构 35%）与共振。
+原中国框架（缠论/江恩/艾略特波浪）已下架：app/theories.py 文件保留但
+不再被引用、不展示。
 SEC 内部人 / FINRA 做空为特色数据，不进 analyze（耗时，只在建站层给
 评分榜 Top 50 后处理补算，见 app/special.py）。
 """
@@ -14,8 +17,9 @@ from .indicators import compute_indicators
 from .patterns import all_patterns
 from .scoring import composite, key_levels, resonance
 from .strategies import run_strategies
-from .theories import all_theories
+from .structure import compute_structure
 from .universe import BY_TICKER
+from .us_indicators import compute_us_indicators
 
 
 def analyze(ticker: str, count: int = 400) -> dict:
@@ -24,13 +28,13 @@ def analyze(ticker: str, count: int = 400) -> dict:
     df = data_mod.get_bars(ticker, count=count)
     patterns = all_patterns(df)
     indicators = compute_indicators(df)
-    theories = all_theories(df)
-    strategies = run_strategies(df)
-    score = composite(patterns, indicators, theories, strategies, df,
-                      capital_score=None)
-    reson = resonance(df, patterns, indicators, theories, strategies, capital=None)
-    levels = key_levels(df, theories)
     fvg = compute_fvg(df)
+    structure = compute_structure(df)
+    us_ind = compute_us_indicators(df)
+    strategies = run_strategies(df)
+    score = composite(patterns, indicators, structure, strategies, df)
+    reson = resonance(df, patterns, indicators, structure, strategies, us_ind)
+    levels = key_levels(df, structure, us_ind, fvg)
 
     last = df.iloc[-1]
     prev_close = float(df["close"].iloc[-2]) if len(df) > 1 else float(last["close"])
@@ -52,7 +56,8 @@ def analyze(ticker: str, count: int = 400) -> dict:
                      "bullish": patterns["bullish"],
                      "bearish": patterns["bearish"]},
         "indicators": indicators,
-        "theories": theories,
+        "structure": structure,
+        "us_ind": us_ind,
         "strategies": strategies,
         "fvg": fvg,
     }

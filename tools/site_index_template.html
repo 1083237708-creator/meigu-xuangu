@@ -187,6 +187,21 @@ async function loadIntra(force){
         </div>`).join("")
       : '<p class="muted">暂无新闻（数据源暂缺）</p>') +
       `<p class="muted">${esc(s.news.note || "")}</p>` : "";
+    // —— 分时信号榜（tf_boards 缺失时整段跳过） ——
+    const tb = s.tf_boards || {};
+    const tfCard = (x, i, extra) => `<div class="card" onclick="openDetail('${x.c}')">
+      <div class="rank">${i + 1}</div>
+      <div class="grow"><div class="nm">${x.n}</div>
+      <div class="cd">${x.c} · 现价 ${fmt(x.p)}${extra || ""}</div></div>
+      <div class="price"><div class="p">${fmt(x.p)}</div><div class="chg ${cls(x.pct)}">${sgn(x.pct)}</div></div></div>`;
+    const tfList = (rows, extraFn) => rows && rows.length
+      ? rows.map((x, i) => tfCard(x, i, extraFn ? extraFn(x) : "")).join("")
+      : '<p class="muted">暂无</p>';
+    const tfHtml = (tb.orb_up || tb.strong5 || tb.resonance) ? `
+      <h2 class="sec">分时信号 · 多周期共振（五档趋势向上数）</h2>${tfList(tb.resonance, x => ` · 共振 ${x.res ?? "—"}/5 档向上 · ORB ${x.orb || "—"}`)}
+      <h2 class="sec">分时信号 · ORB 开盘区间上破</h2>${tfList(tb.orb_up, x => ` · ORB 上破 · 共振 ${x.res ?? "—"}/5`)}
+      <h2 class="sec">分时信号 · 5 分钟趋势转强（EMA9 上穿 21）</h2>${tfList(tb.strong5, x => ` · 共振 ${x.res ?? "—"}/5 · ORB ${x.orb || "—"}`)}
+      ${s.tf_note ? `<p class="muted">${esc(s.tf_note)}</p>` : ""}` : "";
     $("#v-intra").innerHTML = `
       <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 更新于 ${s.generated_at || "—"}${s.generated_at_bj ? `（${s.generated_at_bj}）` : ""}
       · 个股详情为最近收盘数据（点任意股票查看）</p>
@@ -203,6 +218,7 @@ async function loadIntra(force){
       <h2 class="sec">成交额榜 Top 50</h2>${list(s.top_amount, "amt")}
       <h2 class="sec">成交量榜 Top 30</h2>${list(s.top_volume, "vol")}
       <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}
+      ${tfHtml}
       ${newsHtml}
       ${s.quote_note ? `<p class="muted" style="margin-top:10px">${s.quote_note}</p>` : ""}`;
   } catch (e) {
@@ -223,6 +239,7 @@ function doSearch(){
 }
 $("#q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 
+let kLayers = {fvg: true, fib: false, vp: false};
 function drawKline(cv, k){
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 240;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
@@ -240,11 +257,27 @@ function drawKline(cv, k){
     g.fillText(v.toFixed(2), W - padR + 4, y + 3);
   }
   // FVG 区间标注（未/部分回补）：自形成日起向右延伸的半透明带
-  (k.fvgz || []).forEach(z => {
+  if (kLayers.fvg) (k.fvgz || []).forEach(z => {
     if (z.top < mn || z.bottom > mx) return;
     const y1 = Y(Math.min(z.top, mx)), y2 = Y(Math.max(z.bottom, mn));
     g.fillStyle = z.t === "bull" ? "rgba(46,189,133,.13)" : "rgba(239,83,80,.13)";
     g.fillRect(X(Math.max(0, z.from)), y1, W - padR - X(Math.max(0, z.from)), Math.max(1, y2 - y1));
+  });
+  // 量价分布线（POC 金实线 / VAH·VAL 虚线）
+  if (kLayers.vp && k.vp){
+    [["vah", "#ef5350", "VAH"], ["poc", "#f0b90b", "POC"], ["val", "#2ebd85", "VAL"]].forEach(([key, col, lab]) => {
+      const v = k.vp[key]; if (v == null || v < mn || v > mx) return;
+      g.strokeStyle = col; g.setLineDash(key === "poc" ? [] : [4, 3]);
+      g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.setLineDash([]);
+      g.fillStyle = col; g.fillText(lab + " " + v, 3, Y(v) - 2);
+    });
+  }
+  // 斐波回撤位（虚线）
+  if (kLayers.fib) (k.fib || []).forEach(v => {
+    if (v == null || v < mn || v > mx) return;
+    g.strokeStyle = "rgba(79,143,247,.55)"; g.setLineDash([3, 4]);
+    g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#4f8ff7"; g.fillText(fmt(v), 3, Y(v) - 2);
   });
   const bw = Math.max(1, (W - padR) / n * .62);
   for (let i = 0; i < n; i++){
@@ -254,7 +287,11 @@ function drawKline(cv, k){
     const y1 = Y(Math.max(k.o[i], k.c[i])), y2 = Y(Math.min(k.o[i], k.c[i]));
     g.fillRect(X(i) - bw / 2, y1, bw, Math.max(1, y2 - y1));
     const vh = k.v[i] / vmx * volH;
+    // RVOL 分档着色：相对量 ≥2 倍的量柱用金色（异色），其余随涨跌
+    const rv = k.rvol && k.rvol[i];
+    g.fillStyle = (rv != null && rv >= 2) ? "#f0b90b" : col;
     g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
+    g.fillStyle = col;
   }
   [["ma5", "#f0b90b"], ["ma10", "#4f8ff7"], ["ma20", "#c586ff"], ["ma60", "#ff8a65"]].forEach(([key, col]) => {
     const a = k[key]; if (!a) return;
@@ -290,18 +327,19 @@ function renderDetail(){
 function renderDetailInner(){
   const s = curData; if (!s) { $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>'; return; }
   // 字段防御：任何一段缺失只降级该段，不许整页渲染崩掉
-  s.pats = s.pats || []; s.strats = s.strats || []; s.th = s.th || []; s.inds = s.inds || [];
+  s.pats = s.pats || []; s.strats = s.strats || []; s.inds = s.inds || [];
   s.lvl = s.lvl || {}; s.lvl.all_sup = s.lvl.all_sup || []; s.lvl.all_res = s.lvl.all_res || [];
   s.lvl.sup = s.lvl.sup || {}; s.lvl.res = s.lvl.res || {};
   s.res = s.res || {text: "—", voters: {}};
-  s.score = s.score || {c: 0, lean: "—", action: "—", p: 0, t: 0, th: 0};
+  s.score = s.score || {c: 0, lean: "—", action: "—", p: 0, t: 0, st: 0};
+  s.smc = s.smc || null; s.vp = s.vp || null; s.fib = s.fib || null;
+  s.div = s.div || []; s.piv = s.piv || null; s.avwap = s.avwap || [];
   const sc = s.score;
   const bar = (label, v, col) => `<div class="kv"><span class="k">${label}</span><span>${v}</span></div>
     <div class="bar"><i style="width:${v}%;background:${col}"></i></div>`;
   const pats = s.pats.length ? s.pats.map(p =>
     `<span class="pill ${p.d > 0 ? "b" : (p.d < 0 ? "s" : "")}">${p.n}（${p.k}）</span>`).join("") : '<span class="muted">无显著形态命中</span>';
   const strats = s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无战法命中</span>';
-  const ths = s.th.map(t => `<div class="th-item">${dirTxt(t.d)} <b>${t.k}</b><div class="t">${t.txt}</div>${t.x ? `<div class="t" style="color:var(--gold)">${t.x}</div>` : ""}</div>`).join("");
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
   const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
@@ -317,6 +355,66 @@ function renderDetailInner(){
   const fvgBlock = `<div class="box"><h3>FVG 公允价值缺口（日线三烛自算）</h3>
     <div class="muted" style="margin-bottom:6px">近 250 日：看涨缺口 ${fv.counts.bull_total ?? 0} 个（未回补 ${fv.counts.bull_unfilled ?? 0}）· 看跌缺口 ${fv.counts.bear_total ?? 0} 个（未回补 ${fv.counts.bear_unfilled ?? 0}）。未回补区间已标注在 K 线图上（绿=看涨/红=看跌）。</div>
     ${fvgNear}${fvgRows || '<div class="muted">近期无 FVG</div>'}</div>`;
+  // 市场结构（SMC）与趋势层
+  let smcBlock = "";
+  if (s.smc) {
+    const m = s.smc;
+    const ev = m.event ? `<div class="kv"><span class="k">结构事件</span><span class="val">${dirTxt(m.event.dir)} ${esc(m.event.text)}（${m.event.date}）</span></div>` : "";
+    const sw = m.sweep ? `<div class="kv"><span class="k">流动性扫单</span><span class="val">${dirTxt(m.sweep.dir)} ${esc(m.sweep.text)}</span></div>` : "";
+    const zn = m.zone ? `<div class="kv"><span class="k">区间位置</span><span class="val">${esc(m.zone.name)} · 120日区间 ${fmt(m.zone.pos_pct, 1)}% · 均衡线 ${fmt(m.zone.eq)}</span></div>` : "";
+    const em = m.ema ? `<div class="kv"><span class="k">EMA 排列</span><span class="val">${esc(m.ema.text)}</span></div>
+      <div class="kv"><span class="k">EMA 9 / 21 / 50 / 200</span><span class="val">${fmt(m.ema.values["9"])} / ${fmt(m.ema.values["21"])} / ${fmt(m.ema.values["50"])} / ${fmt(m.ema.values["200"])}</span></div>` : "";
+    const ad = m.adx ? `<div class="kv"><span class="k">ADX 趋势强度</span><span class="val">${fmt(m.adx.value, 1)}（${esc(m.adx.strength)}）</span></div>` : "";
+    const vw = m.vwap ? `<div class="kv"><span class="k">VWAP 位置</span><span class="val">${esc(m.vwap.text)}</span></div>` : "";
+    const obs = (m.obs || []).map(o => `<div class="kv"><span class="k">${o.dir > 0 ? "看涨" : "看跌"}订单块 · ${o.date}</span><span class="val">${fmt(o.bottom)} ~ ${fmt(o.top)} · ${esc(o.status)}</span></div>`).join("");
+    smcBlock = `<div class="box"><h3>市场结构（SMC）与趋势 · 结构分 ${m.score}</h3>
+      <div class="th-item">${dirTxt(m.d)} <b>${esc(m.state || "")}</b><div class="t">${esc(m.summary || "")}</div></div>
+      ${ev}${sw}${zn}${em}${ad}${vw}${obs}</div>`;
+  }
+  // 量价分布（Volume Profile）
+  let vpBlock = "";
+  if (s.vp) {
+    const vp = s.vp;
+    const mxPct = Math.max(...vp.bins.map(b => b[2]), 1);
+    const priceIn = b => s.close >= b[0] && s.close < b[1];
+    const binsHtml = vp.bins.slice().reverse().map(b =>
+      `<div style="display:flex;align-items:center;gap:6px;font-size:10px;color:var(--sub);margin:1px 0">
+        <span style="width:86px;text-align:right">${fmt(b[0])}~${fmt(b[1])}</span>
+        <span style="height:7px;border-radius:2px;background:${priceIn(b) ? "#f0b90b" : "#41506a"};width:${Math.max(2, b[2] / mxPct * 46)}%"></span>
+        <span>${fmt(b[2], 1)}%${priceIn(b) ? " ←现价" : ""}</span></div>`).join("");
+    vpBlock = `<div class="box"><h3>量价分布 Volume Profile（近 ${vp.days} 日 · 日线近似）</h3>
+      <div class="kv"><span class="k">POC（成交最密集价）</span><span class="val" style="font-weight:700;color:var(--gold)">${fmt(vp.poc)}</span></div>
+      <div class="kv"><span class="k">价值区上沿 VAH / 下沿 VAL（70%）</span><span class="val">${fmt(vp.vah)} / ${fmt(vp.val)}</span></div>
+      <div class="kv"><span class="k">现价位置</span><span class="val">${esc(vp.pos)}</span></div>
+      ${s.rvol ? `<div class="kv"><span class="k">RVOL 相对成交量（当日/20日均量）</span><span class="val">${fmt(s.rvol.value)} 倍 · ${esc(s.rvol.tier)}</span></div>` : ""}
+      ${s.st_line ? `<div class="kv"><span class="k">Supertrend 线</span><span class="val">${fmt(s.st_line)}</span></div>` : ""}
+      <div style="margin-top:6px">${binsHtml}</div>
+      <div class="muted" style="margin-top:4px">K 线图量柱按 RVOL 分档着色：≥2 倍量柱为金色（TV 社区「着色蜡烛」思路用在量柱上）。</div></div>`;
+  }
+  // 斐波与背离 + AVWAP + 枢轴
+  let fibBlock = "";
+  {
+    const parts = [];
+    if (s.fib) {
+      const fb = s.fib;
+      const rows = fb.levels.map(([pct, lv]) =>
+        `<div class="kv"><span class="k">回撤 ${fmt(pct, 1)}%</span><span class="val">${fmt(lv)}</span></div>`).join("");
+      parts.push(`<div class="kv"><span class="k">摆动腿</span><span class="val">${esc(fb.dir)} ${fmt(fb.from_price)}（${fb.from_date}）→ ${fmt(fb.to_price)}（${fb.to_date}）</span></div>
+        <div class="kv"><span class="k">现价所处档位 / 回撤深度</span><span class="val">${esc(fb.band)} · ${fmt(fb.depth_pct, 1)}%</span></div>${rows}`);
+    }
+    if (s.piv) {
+      parts.push(`<div class="kv"><span class="k">经典枢轴（${s.piv.base_date} H/L/C）</span><span class="val">P ${fmt(s.piv.p)} · R1 ${fmt(s.piv.r1)} · R2 ${fmt(s.piv.r2)} · S1 ${fmt(s.piv.s1)} · S2 ${fmt(s.piv.s2)}</span></div>`);
+    }
+    (s.avwap || []).forEach(a => {
+      parts.push(`<div class="kv"><span class="k">AVWAP 锚${esc(a.anchor)}（${a.date}）</span><span class="val">${fmt(a.avwap)} · +1σ ${fmt(a.p1)} / +2σ ${fmt(a.p2)} / −1σ ${fmt(a.m1)} / −2σ ${fmt(a.m2)} · 价在其${a.above ? "上" : "下"}方</span></div>`);
+    });
+    if (s.div && s.div.length) {
+      parts.push(s.div.map(d => `<div class="kv"><span class="k">${esc(d.type)} · ${d.date}</span><span class="val">${dirTxt(d.dir)} ${esc(d.text)}</span></div>`).join(""));
+    } else {
+      parts.push(`<div class="kv"><span class="k">RSI / MACD 背离</span><span class="val muted">近期无背离信号</span></div>`);
+    }
+    fibBlock = `<div class="box"><h3>斐波回撤与背离 · 枢轴 / 锚定 VWAP</h3>${parts.join("")}</div>`;
+  }
   // 内部人（SEC Form 4）
   let insiderBlock = "";
   if (s.insider) {
@@ -382,18 +480,26 @@ function renderDetailInner(){
       <div class="cell"><div class="k">5日涨幅</div><div class="v ${cls(s.chg5)}">${sgn(s.chg5)}</div></div>
       <div class="cell"><div class="k">20日涨幅</div><div class="v ${cls(s.chg20)}">${sgn(s.chg20)}</div></div>
       <div class="cell"><div class="k">共振</div><div class="v" style="font-size:12px">${s.res.text}</div></div>
+      <div class="cell"><div class="k">RVOL 相对量</div><div class="v">${s.rvol ? fmt(s.rvol.value) + " 倍" : "—"}</div></div>
       <div class="cell"><div class="k">盈亏比</div><div class="v">${s.lvl.rr ?? "—"}</div></div>
     </div>
     <div style="height:10px"></div>
     <div class="box"><h3>综合评分</h3>
       <div class="bigscore"><div class="n" style="color:${scoreColor(sc.c)}">${sc.c}</div>
       <div class="grow" style="flex:1"><div class="lean">${sc.action}</div>
-      <div class="muted">形态 ${sc.p} · 技术 ${sc.t} · 理论 ${sc.th}</div>
+      <div class="muted">形态 ${sc.p} · 技术 ${sc.t} · 结构 ${sc.st}</div>
       ${sc.risk ? `<div style="color:#ef5350;font-size:12px;margin-top:3px">${sc.risk}</div>` : ""}</div></div>
-      <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("理论分", sc.th, "#f0b90b")}</div>
+      <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("结构分", sc.st, "#f0b90b")}</div>
       <div class="muted" style="margin-top:6px">共振投票：${Object.entries(s.res.voters).map(([k, v]) => `${k}${v > 0 ? "↑" : (v < 0 ? "↓" : "→")}`).join(" · ")}</div>
     </div>
-    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60 · 阴影=FVG 未回补区间）</h3><canvas class="chart" id="kcv"></canvas></div>
+    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3>
+      <div style="margin-bottom:6px;font-size:12px;color:var(--sub)">
+        <label style="margin-right:12px"><input type="checkbox" id="ly-fvg" ${kLayers.fvg ? "checked" : ""}> FVG 区间</label>
+        <label style="margin-right:12px"><input type="checkbox" id="ly-vp" ${kLayers.vp ? "checked" : ""}> 量价分布线（POC/VAH/VAL）</label>
+        <label><input type="checkbox" id="ly-fib" ${kLayers.fib ? "checked" : ""}> 斐波位</label>
+      </div>
+      <canvas class="chart" id="kcv"></canvas>
+      <div class="muted">量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。</div></div>
     <div class="box"><h3>关键价位</h3>
       <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
       <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
@@ -403,13 +509,140 @@ function renderDetailInner(){
     <div class="box"><h3>信号与战法</h3>
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
-    <div class="box"><h3>结构理论（四论）</h3>${ths}</div>
+    ${smcBlock}
+    <div class="box"><h3>分时分析（多周期）</h3><div id="tfbox"><p class="muted">加载盘中分时数据…</p></div></div>
+    ${vpBlock}
+    ${fibBlock}
     ${fvgBlock}
     ${insiderBlock}
     ${shortBlock}
     ${newsBlock}
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
   const cv = $("#kcv"); if (cv && s.k) drawKline(cv, s.k);
+  ["fvg", "vp", "fib"].forEach(key => {
+    const el = $("#ly-" + key);
+    if (el) el.addEventListener("change", () => { kLayers[key] = el.checked; const c2 = $("#kcv"); if (c2 && s.k) drawKline(c2, s.k); });
+  });
+  loadTfBox(s.code);
+}
+
+/* ---------- 分时分析（详情页，数据来自 intraday.json 的 tf 段） ---------- */
+let INTRA = null, intraPromise = null, curSeries = null, curTf = "5m";
+function getIntra(){
+  if (INTRA) return Promise.resolve(INTRA);
+  if (!intraPromise) intraPromise = fetch("intraday.json", {cache: "no-store"})
+    .then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+    .then(d => { INTRA = d; return d; });
+  return intraPromise;
+}
+function kzOf(label){
+  // label "MM-DD HH:MM"（美东）：杀戮区/ Silver Bullet 公开口径
+  const t = label.slice(6).split(":");
+  const m = (+t[0]) * 60 + (+t[1]);
+  const inW = (a, b) => m >= a && m < b;
+  if (inW(180, 240) || inW(600, 660) || inW(840, 900)) return 2; // Silver Bullet
+  if (inW(120, 300) || inW(510, 660) || inW(810, 960) || m >= 1200) return 1; // 杀戮区
+  return 0;
+}
+function drawTfChart(cv, ser){
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const n = ser.c.length, padR = 44, padT = 6, volH = 26, priceH = H - volH - 16;
+  let mx = -1e9, mn = 1e9, vmx = 0;
+  for (let i = 0; i < n; i++){ mx = Math.max(mx, ser.h[i]); mn = Math.min(mn, ser.l[i]); vmx = Math.max(vmx, ser.v[i]); }
+  const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
+  const X = i => i / Math.max(n - 1, 1) * (W - padR - 4) + 2;
+  const Y = v => padT + (mx - v) / (mx - mn) * priceH;
+  const slot = (W - padR) / n;
+  for (let i = 0; i < n; i++){
+    const lv = kzOf(ser.t[i]);
+    if (!lv) continue;
+    g.fillStyle = lv === 2 ? "rgba(240,185,11,.14)" : "rgba(79,143,247,.07)";
+    g.fillRect(X(i) - slot / 2, padT, slot, priceH + volH);
+  }
+  g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
+  for (let f = 0; f <= 1; f += .25){
+    const v = mn + (mx - mn) * f, y = Y(v);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillText(v.toFixed(2), W - padR + 4, y + 3);
+  }
+  // 当日常规时段 VWAP 线（由本序列 bar 累计）
+  const lastDay = ser.t[n - 1].slice(0, 5);
+  let pv = 0, vv = 0;
+  g.beginPath(); g.strokeStyle = "#c586ff"; g.lineWidth = 1;
+  let started = false;
+  for (let i = 0; i < n; i++){
+    const hm = ser.t[i].slice(6);
+    if (ser.t[i].slice(0, 5) !== lastDay || hm < "09:30" || hm >= "16:00") continue;
+    pv += (ser.h[i] + ser.l[i] + ser.c[i]) / 3 * ser.v[i]; vv += ser.v[i];
+    if (!vv) continue;
+    const y = Y(pv / vv);
+    started ? g.lineTo(X(i), y) : g.moveTo(X(i), y); started = true;
+  }
+  if (started) g.stroke();
+  const bw = Math.max(1, slot * .62);
+  for (let i = 0; i < n; i++){
+    const up = ser.c[i] >= ser.o[i], col = up ? "#2ebd85" : "#ef5350";
+    g.strokeStyle = col; g.fillStyle = col;
+    g.beginPath(); g.moveTo(X(i), Y(ser.h[i])); g.lineTo(X(i), Y(ser.l[i])); g.stroke();
+    const y1 = Y(Math.max(ser.o[i], ser.c[i])), y2 = Y(Math.min(ser.o[i], ser.c[i]));
+    g.fillRect(X(i) - bw / 2, y1, bw, Math.max(1, y2 - y1));
+    const vh = ser.v[i] / vmx * volH;
+    g.fillRect(X(i) - bw / 2, H - 12 - vh, bw, vh);
+  }
+  g.fillStyle = "#8b96a5";
+  g.fillText(ser.t[0], 2, H - 1); g.fillText(ser.t[n - 1], W - padR - 66, H - 1);
+}
+function setTf(tf){
+  curTf = tf;
+  document.querySelectorAll("[data-tfbtn]").forEach(b =>
+    b.style.borderColor = b.dataset.tfbtn === tf ? "var(--gold)" : "var(--line)");
+  const cv = $("#tfcv");
+  if (cv && curSeries && curSeries[tf]) drawTfChart(cv, curSeries[tf]);
+}
+async function loadTfBox(ticker){
+  const box = $("#tfbox"); if (!box) return;
+  try {
+    const s = await getIntra();
+    if (cur !== ticker || !$("#tfbox")) return;
+    const tf = (s.tf || {})[ticker];
+    if (!tf) { box.innerHTML = '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。</p>'; return; }
+    const light = lab => {
+      const cell = tf[lab];
+      if (!cell) return `<div class="cell"><div class="k">${lab}</div><div class="v muted">缺失</div></div>`;
+      const arrow = cell.dir > 0 ? '<span class="up">▲ 多</span>' : (cell.dir < 0 ? '<span class="down">▼ 空</span>' : "● 中性");
+      const vw = cell.above_vwap == null ? "" : (cell.above_vwap ? ' · <span class="up">VWAP上</span>' : ' · <span class="down">VWAP下</span>');
+      return `<div class="cell"><div class="k">${lab} 趋势</div><div class="v" style="font-size:12px">${arrow}${vw}</div></div>`;
+    };
+    const orb = tf.orb || {};
+    const orbHtml = orb.h30 != null
+      ? `<div class="kv"><span class="k">ORB 开盘区间（前 30 分钟）</span><span class="val">${fmt(orb.l30)} ~ ${fmt(orb.h30)} · 状态 <b>${esc(orb.status || "—")}</b>${orb.note ? ` · ${esc(orb.note)}` : ""}</span></div>
+         <div class="kv"><span class="k">ORB 前 15 分钟</span><span class="val">${fmt(orb.l15)} ~ ${fmt(orb.h15)}</span></div>`
+      : `<div class="kv"><span class="k">ORB 开盘区间</span><span class="val muted">${esc(orb.status || "缺失")}${orb.note ? " · " + esc(orb.note) : ""}</span></div>`;
+    const kz = (tf.kz_fvg || []).map(f =>
+      `<div class="kv"><span class="k">${f.time} ET · ${esc(f.kz)}${f.silver ? " · " + esc(f.silver) : ""}</span><span class="val ${f.type === "bull" ? "up" : "down"}">${f.type === "bull" ? "看涨" : "看跌"} FVG ${fmt(f.bottom)} ~ ${fmt(f.top)}（未回补）</span></div>`).join("");
+    curSeries = (s.tf_series || {})[ticker] || null;
+    const tfKeys = curSeries ? ["1m", "5m", "15m", "30m", "60m"].filter(k => curSeries[k]) : [];
+    const chartHtml = tfKeys.length ? `
+      <div style="margin:8px 0 4px">${tfKeys.map(k =>
+        `<span class="pill" data-tfbtn="${k}" style="cursor:pointer;${k === curTf ? "border-color:var(--gold)" : ""}" onclick="setTf('${k}')">${k}</span>`).join("")}
+      <span class="muted">底色：蓝=杀戮区 · 金=Silver Bullet 窗口 · 紫线=当日常规时段 VWAP</span></div>
+      <canvas class="chart" id="tfcv"></canvas>
+      <div class="muted">来源：${esc((curSeries.src || {})["15m"] ? "1m/5m Yahoo 原生；15m/30m/60m 由 5m 重采样（resampled_from_5m）" : "Yahoo 分钟线")}</div>`
+      : '<p class="muted" style="margin-top:6px">本股不在分时图覆盖范围（仅指数 ETF + 成交额 Top 30 有分时序列）；上方趋势灯为全池口径。</p>';
+    box.innerHTML = `
+      <div class="grid" style="grid-template-columns:repeat(5,1fr)">${["1m", "5m", "15m", "30m", "60m"].map(light).join("")}</div>
+      <div style="height:6px"></div>
+      ${orbHtml}
+      <div class="kv"><span class="k">5 分钟 RSI(14)</span><span class="val">${tf.rsi5 ?? "—"}</span></div>
+      <div class="kv"><span class="k">多周期共振</span><span class="val">${tf.up_count ?? "—"}/5 档趋势向上 · ${tf.down_count ?? "—"}/5 向下</span></div>
+      ${kz ? `<div class="muted" style="margin-top:4px">杀戮区内形成的未回补 FVG（ICT）</div>${kz}` : ""}
+      ${chartHtml}`;
+    if (tfKeys.length) { if (!tfKeys.includes(curTf)) curTf = tfKeys[0]; setTf(curTf); }
+  } catch (e) {
+    if ($("#tfbox")) $("#tfbox").innerHTML = '<p class="muted">分时数据缺失（盘中快照文件暂不可用）。</p>';
+  }
 }
 
 function switchView(v){
@@ -437,8 +670,8 @@ function renderIdxRow(){
 function renderFoot(){
   $("#foot").innerHTML = `数据为美股收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
     生成于 ${D.generated_at} · ${(D.stats || {}).pool_note || ""}<br>
-    数据源：K线/行情 腾讯美股通道（前复权）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）<br>
-    美股量化选股引擎（形态/技术/四论/战法综合评分 + FVG）· 仅供研究，不构成投资建议`;
+    数据源：K线/行情 腾讯美股通道（前复权）· 分钟线 Yahoo v8 chart（15m/30m/60m 由 5m 重采样）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）<br>
+    美股量化选股引擎（形态/技术/SMC 结构综合评分 + FVG / 量价分布 / 斐波与背离）· 仅供研究，不构成投资建议`;
 }
 fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); }).then(d => {
   D = d;

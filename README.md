@@ -11,18 +11,28 @@
 + SPY/QQQ/IWM/DIA/VIXY 五个 ETF 代理，共 154 个标的。**非全市场**，
 页面上已注明。
 
-## 分析口径（与 duowei-quant 同引擎思路，本仓复制后独立维护）
+## 分析口径（美股交易员主流体系，2026-12-02 改版）
 
 - 形态：62 蜡烛图形态 + 12 均线形态 + 5 底部形态（pandas-ta-classic）
-- 技术：57 个指标状态判定（MACD/RSI/KDJ/BOLL/ATR/ADX/OBV/CMF/MFI/VWAP/
-  CCI/威廉/PSAR/一目均衡 等 5 大家族）+ 神奇九转 TD 序列（自算）
-- 结构理论：缠论（czsc 笔/中枢/背驰 + 买卖点）、江恩（角度线/八分法/
-  九方图/时间窗口）、道氏（高低点结构状态机）、波浪（zigzag 启发式，标注）
+- 技术：63 个指标状态判定（MACD/RSI/KDJ/BOLL/ATR/ADX/OBV/CMF/MFI/VWAP/
+  CCI/威廉/PSAR/一目均衡 等 5 大家族）+ DeMark Sequential（TD 序列，
+  Tom DeMark；中文俗称「神奇九转」，按来源标注）+ TV 社区指标
+  （Williams Vix Fix / QQE MOD / Ehlers ITL·MAMA-FAMA / TEMA 带，
+  公开公式自实现，见 app/tv_indicators.py）
+- 结构（SMC + 趋势层）：摆动结构与 BOS/CHoCH、Premium/Discount 位置、
+  流动性扫单、订单块（含 Mitigation/Breaker 生命周期）、FVG；EMA
+  9/21/50/200 排列、ADX 强度、VWAP/AVWAP 位置（app/structure.py）
+- 美股指标补强：Volume Profile 量价分布（POC/VAH/VAL）、斐波那契回撤、
+  RSI/MACD 背离（常规 + 隐藏）、经典 Pivot Points、Anchored VWAP ±σ 带、
+  RVOL 相对成交量（app/us_indicators.py）
 - 战法：9 个命名战法命中
-- 综合评分 = 形态 30% + 技术 35% + 理论 35%（无 A 股资金面源，美股版不设
-  资金分）；14 个共振投票源；5 日跌幅 ≥12% 时评分封顶 52（急跌风控）
-- FVG：日线三烛公允价值缺口自算（区间/形成日/回补状态/距现价），
-  未回补区间标注在 K 线图上
+- 综合评分 = 形态 30% + 技术 35% + 结构 35%；15 个共振投票源；
+  5 日跌幅 ≥12% 时评分封顶 52（急跌风控）
+- 原中国框架（缠论/江恩/艾略特波浪）已按用户指令下架：app/theories.py
+  保留文件但不引用、不展示
+- 多周期分时（盘中快照）：Yahoo v8 chart 分钟线（1m/5m 原生；15m/30m/
+  60m 由 5m 重采样并标注）→ 五档趋势灯 + 各档 VWAP 位置 + ORB 开盘
+  区间 + 5m RSI + ICT 杀戮区/Silver Bullet 时段与杀戮区 FVG 标注
 
 ## 特色数据（仅评分榜 Top 50，不含 ETF）
 
@@ -35,8 +45,11 @@
 ## 数据源（全部免费）
 
 - 日线 K 线 + 盘中行情：腾讯美股通道（fqkline 前复权 / qt.gtimg.cn 行情，
-  可能较交易所延迟约 15 分钟）。Yahoo Finance、Stooq 在部分网络环境
-  不可达，故不依赖。
+  可能较交易所延迟约 15 分钟）。
+- 分钟线：Yahoo v8 chart（本机与预期 Actions 出口实测/按判空兜底；
+  腾讯分钟端点对美股只回日线粒度，实测弃用；Nasdaq chart 只有收盘价
+  线无量，未启用）。Stooq 被其 JS 验证墙拦截，不可用。
+- 延长时段价：Yahoo（app/extended.py，判空兜底）。
 - 内部人：SEC EDGAR（需 User-Agent 声明，已内置 SEC_CONTACT）。
 - 做空：FINRA Reg SHO 官方每日文件。
 
