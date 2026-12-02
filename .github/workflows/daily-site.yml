@@ -1,0 +1,49 @@
+name: daily-site
+
+# 美股龙头精选池（约 130 只 + 5 ETF）全量分析 + 静态站部署。
+# 定时：美股收盘后 21:40 UTC（冬令收盘 21:00 UTC / 夏令 20:00 UTC 后均已收盘，
+# 北京次日 05:40），周一至周五（UTC）。也可手动 workflow_dispatch 触发。
+on:
+  schedule:
+    - cron: "40 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 与 intraday-snapshot 共用同一组，避免两个部署互相覆盖
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build static site
+        run: python tools/build_site.py --out site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,80 @@
+name: intraday-snapshot
+
+# 盘中快照：美股时段每 15 分钟，只拉行情生成 intraday.json，
+# 下载上一次成功的日更（daily-site）产物作为基底，只替换 intraday.json 后重新部署。
+# 定时窗口 13:00–21:00 UTC 覆盖夏令时（13:30 开盘）与冬令时（21:00 收盘）。
+on:
+  schedule:
+    - cron: "*/15 13-20 * * 1-5"
+    - cron: "0 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+# 与 daily-site 共用同一组，避免两个部署互相覆盖
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Find latest successful daily-site run
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RID=$(gh api "repos/${{ github.repository }}/actions/workflows/daily-site.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          echo "run_id=$RID" >> "$GITHUB_OUTPUT"
+          if [ -z "$RID" ]; then echo "尚无成功的日更运行，本次跳过（不部署空站）"; fi
+
+      - name: Download base site artifact
+        if: steps.base.outputs.run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site
+          gh run download ${{ steps.base.outputs.run_id }} -n github-pages -D /tmp/base-artifact
+          tar -xf /tmp/base-artifact/artifact.tar -C site
+          ls site | head
+
+      - name: Guard base data
+        if: steps.base.outputs.run_id != ''
+        run: |
+          N=$(ls site/data/*.json 2>/dev/null | wc -l)
+          echo "基底逐股 JSON 数量：$N"
+          if [ "$N" -lt 100 ]; then echo "基底数据不完整（<$N），跳过本次部署"; echo "SKIP=1" >> "$GITHUB_ENV"; fi
+
+      - name: Build intraday snapshot
+        if: steps.base.outputs.run_id != '' && env.SKIP != '1'
+        run: python tools/build_intraday.py --out site
+
+      - name: Upload Pages artifact
+        if: steps.base.outputs.run_id != '' && env.SKIP != '1'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        if: steps.base.outputs.run_id != '' && env.SKIP != '1'
+        uses: actions/deploy-pages@v4

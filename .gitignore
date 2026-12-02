@@ -1,0 +1,6 @@
+site/
+data/
+BUILD-REPORT.md
+__pycache__/
+*.pyc
+.venv/
