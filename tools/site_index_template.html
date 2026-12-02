@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>us-quant 美股量化分析</title>
+<title>美股量化选股</title>
 <style>
   :root{
     --bg:#0b0e13; --card:#151a22; --card2:#1b212c; --line:#262e3b;
@@ -104,7 +104,7 @@ const fmt = (v, d=2) => v == null ? "—" : Number(v).toFixed(d);
 const sgn = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(2) + "%";
 const dirTxt = d => d > 0 ? '<span class="dir up">▲ 多</span>' : (d < 0 ? '<span class="dir down">▼ 空</span>' : '<span class="dir flat">● 中性</span>');
 const scoreColor = c => c >= 62 ? "#2ebd85" : c >= 55 ? "#f0b90b" : c >= 45 ? "#8b96a5" : "#ef5350";
-const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿" : (v >= 1e4 ? (v / 1e4).toFixed(1) + "万" : "" + v);
+const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿" : (v >= 1e4 ? (v / 1e4).toFixed(1) + "万" : "" + v));
 const usdTxt = v => v == null ? "—" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + "M" : (Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + "K" : fmt(v, 0)));
 
 function spark(cv, data, color){
@@ -122,6 +122,7 @@ function spark(cv, data, color){
 }
 
 function entryCard(e, rank){
+  if (!e) return "";
   return `<div class="card" onclick="openDetail('${e.s}')">
     ${rank != null ? `<div class="rank">${rank}</div>` : ""}
     <div class="grow"><div class="nm">${e.n} <span class="muted" style="font-weight:400">${e.c}</span>${e.etf ? '<span class="tag">ETF</span>' : ""}</div>
@@ -133,9 +134,9 @@ function entryCard(e, rank){
 
 function renderHome(){
   $("#v-home").innerHTML =
-    `<p class="muted" style="margin:2px 2px 0">${D.stats.pool_note || ""}。评分榜为最近收盘数据；盘中实时榜单见「盘中」页。</p>` +
+    `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。评分榜为最近收盘数据；盘中实时榜单见「盘中」页。</p>` +
     `<h2 class="sec">综合评分榜 Top 50</h2>` +
-    D.top.map((s, i) => entryCard(bySym[s], i + 1)).join("");
+    (D.top || []).map((s, i) => entryCard(bySym[s], i + 1)).join("");
 }
 
 /* ---------- 盘中快照 ---------- */
@@ -190,6 +191,7 @@ async function loadIntra(force){
 
 let searchTimer = null;
 function doSearch(){
+  if (!D) { $("#sres").innerHTML = '<p class="muted">数据加载中，请稍候。</p>'; return; }
   const q = $("#q").value.trim();
   if (!q) { $("#sres").innerHTML = '<p class="muted">输入代码或公司名开始搜索。</p>'; return; }
   const qu = q.toUpperCase();
@@ -252,6 +254,7 @@ async function openDetail(ticker){
   $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">加载分析数据…</p>';
   try {
     const r = await fetch("data/" + ticker + ".json");
+    if (!r.ok) throw new Error("http " + r.status);
     curData = await r.json();
     renderDetail();
   } catch (e) {
@@ -260,7 +263,17 @@ async function openDetail(ticker){
 }
 
 function renderDetail(){
+  try { renderDetailInner(); }
+  catch (e) { console.error("detail", e); $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">该股部分数据缺失，无法完整渲染。</p>'; }
+}
+function renderDetailInner(){
   const s = curData; if (!s) { $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>'; return; }
+  // 字段防御：任何一段缺失只降级该段，不许整页渲染崩掉
+  s.pats = s.pats || []; s.strats = s.strats || []; s.th = s.th || []; s.inds = s.inds || [];
+  s.lvl = s.lvl || {}; s.lvl.all_sup = s.lvl.all_sup || []; s.lvl.all_res = s.lvl.all_res || [];
+  s.lvl.sup = s.lvl.sup || {}; s.lvl.res = s.lvl.res || {};
+  s.res = s.res || {text: "—", voters: {}};
+  s.score = s.score || {c: 0, lean: "—", action: "—", p: 0, t: 0, th: 0};
   const sc = s.score;
   const bar = (label, v, col) => `<div class="kv"><span class="k">${label}</span><span>${v}</span></div>
     <div class="bar"><i style="width:${v}%;background:${col}"></i></div>`;
@@ -374,25 +387,36 @@ function switchView(v){
 document.querySelectorAll("nav button").forEach(b =>
   b.addEventListener("click", () => switchView(b.dataset.v)));
 
-fetch("index.json").then(r => r.json()).then(d => {
-  D = d;
-  D.search.forEach(e => bySym[e.s] = e);
-  $("#total_n").textContent = D.stats.ok;
-  $("#idxrow").innerHTML = D.indices.map(ix =>
+function renderIdxRow(){
+  $("#idxrow").innerHTML = (D.indices || []).map(ix =>
     `<div class="idx"><div class="nm">${ix.name} ${ix.code}</div>
      <div class="pr ${cls(ix.chg)}">${fmt(ix.close)} <span class="chg ${cls(ix.chg)}" style="font-size:11px">${sgn(ix.chg)}</span></div>
      <canvas data-spark="${ix.code}" style="width:84px;height:18px"></canvas></div>`).join("");
-  D.indices.forEach(ix => {
+  (D.indices || []).forEach(ix => {
     const cv = document.querySelector(`canvas[data-spark="${ix.code}"]`);
     if (cv) spark(cv, ix.spark, ix.chg >= 0 ? "#2ebd85" : "#ef5350");
   });
-  renderHome();
-  switchView("home");
+}
+function renderFoot(){
   $("#foot").innerHTML = `数据为美股收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · ${D.stats.pool_note}<br>
+    生成于 ${D.generated_at} · ${(D.stats || {}).pool_note || ""}<br>
     数据源：K线/行情 腾讯美股通道（前复权）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO<br>
-    us-quant 引擎（形态/技术/四论/战法综合评分 + FVG）· 仅供研究，不构成投资建议`;
-}).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
+    美股量化选股引擎（形态/技术/四论/战法综合评分 + FVG）· 仅供研究，不构成投资建议`;
+}
+fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); }).then(d => {
+  D = d;
+  // 各区块独立渲染、独立兜底：任一区块数据异常只降级该区块，不许整页空白
+  try { (D.search || []).forEach(e => bySym[e.s] = e); $("#total_n").textContent = (D.stats || {}).ok ?? "—"; } catch (e) { console.error("search-index", e); }
+  try { renderIdxRow(); } catch (e) { console.error("idxrow", e); $("#idxrow").innerHTML = '<div class="idx"><div class="nm">指数数据缺失</div></div>'; }
+  try { renderHome(); } catch (e) { console.error("home", e); $("#v-home").innerHTML = '<p class="muted" style="padding:16px 2px">榜单数据缺失</p>'; }
+  try { renderFoot(); } catch (e) { console.error("foot", e); }
+  switchView("home");
+}).catch(e => {
+  console.error("index.json", e);
+  $("#v-home").classList.add("on");
+  $("#v-home").innerHTML = '<p class="muted" style="padding:16px 2px">数据加载失败，请稍后刷新重试。</p>';
+  $("#foot").textContent = "数据加载失败";
+});
 </script>
 </body>
 </html>

@@ -4,3 +4,4 @@ BUILD-REPORT.md
 __pycache__/
 *.pyc
 .venv/
+FIX-REPORT.md
