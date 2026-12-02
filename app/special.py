@@ -166,7 +166,6 @@ def insider_summary(ticker: str, days: int = 30, max_filings: int = 12) -> dict:
 
 
 # ---------------- FINRA Reg SHO ----------------
-
 def _finra_file(day: date) -> dict[str, tuple[float, float]] | None:
     """拉某日 CNMS 全市场空头量文件 → {symbol: (short, total)}；无文件返回 None。"""
     url = (f"https://cdn.finra.org/equity/regsho/daily/"
@@ -234,3 +233,104 @@ def finra_short_map(tickers: list[str], avg_days: int = 5) -> dict[str, dict]:
                   "avg_ratio_pct": round(a["short"] / a["total"] * 100, 2) if a["total"] else None,
                   "days_used": days_used}
     return out
+
+
+# ---------------- SEC EDGAR 8-K（新闻与公告） ----------------
+
+def _filing_url(cik: str, acc: str, doc: str) -> str:
+    return (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
+            f"{acc.replace('-', '')}/{doc}")
+
+
+def edgar_recent_8k(ticker: str, days: int = 30, limit: int = 8) -> dict:
+    """单只近 days 天 8-K 列表（详情页「新闻与公告」个股部分，公告口径）。
+
+    数据走 data.sec.gov/submissions 的 recent 表（一次请求），不逐份下载。
+    返回 {available, source, items:[{date, form, title, items, url}], note?}。
+    """
+    out = {"available": False, "source": "SEC EDGAR 8-K", "items": []}
+    try:
+        cik = cik_map().get(ticker.upper())
+        if not cik:
+            out["note"] = "SEC 公司代码表无此 ticker（缺失）"
+            return out
+        sub = _sec_get(f"https://data.sec.gov/submissions/CIK{cik}.json",
+                       data_host=True).json()
+        recent = (sub.get("filings") or {}).get("recent") or {}
+        forms = recent.get("form") or []
+        dates = recent.get("filingDate") or []
+        accs = recent.get("accessionNumber") or []
+        docs = recent.get("primaryDocument") or []
+        items_col = recent.get("items") or []
+        since = (date.today() - timedelta(days=days)).isoformat()
+        rows = []
+        for i, form in enumerate(forms):
+            if form != "8-K" or i >= len(dates) or dates[i] < since:
+                continue
+            items = items_col[i] if i < len(items_col) else ""
+            title = "8-K 当期报告" + (f" · 事项 {items}" if items else "")
+            rows.append({"date": dates[i], "form": "8-K", "title": title,
+                         "items": items or "",
+                         "url": _filing_url(cik, accs[i], docs[i])
+                         if i < len(accs) and i < len(docs) else ""})
+            if len(rows) >= limit:
+                break
+        out["available"] = True
+        out["items"] = rows
+        if not rows:
+            out["note"] = f"近 {days} 天无 8-K 申报"
+        return out
+    except Exception as e:  # noqa: BLE001
+        out["note"] = f"SEC 拉取失败（缺失）：{str(e)[:100]}"
+        return out
+
+
+def edgar_market_stream(tickers: list[str], count: int = 100) -> list[dict]:
+    """全市场最新 8-K 实时流 → 只保留池内公司的条目（盘中页新闻流·公告）。
+
+    走 browse-edgar getcurrent Atom（本机实测可达）。标题格式
+    "8-K - COMPANY NAME (0001234567) (Filer)"，用 CIK 反查池内 ticker。
+    返回 [{ticker, company, title, url, ts(epoch), time_et}]，失败返回 []。
+    """
+    import re
+    import xml.etree.ElementTree as XET
+    from datetime import datetime as _dt
+
+    try:
+        inv = {v: k for k, v in cik_map().items()}
+        url = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent"
+               f"&type=8-K&company=&dateb=&owner=include&count={count}"
+               "&output=atom")
+        r = _sec_get(url)
+        text = r.content.decode("utf-8", errors="ignore")
+        if "<feed" not in text:
+            return []
+        root = XET.fromstring(text)
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        want = {t.upper() for t in tickers}
+        out: list[dict] = []
+        for e in root.findall("a:entry", ns):
+            title = (e.findtext("a:title", "", ns) or "").strip()
+            m = re.search(r"\((\d{6,10})\)", title)
+            if not m:
+                continue
+            ticker = inv.get(m.group(1).zfill(10))
+            if not ticker or ticker not in want:
+                continue
+            company = re.sub(r"^8-K(/A)?\s*-\s*", "", title)
+            company = re.sub(r"\s*\(\d{6,10}\)\s*\(Filer\)\s*$", "", company)
+            form = "8-K/A" if title.startswith("8-K/A") else "8-K"
+            upd = e.findtext("a:updated", "", ns) or ""
+            try:
+                ts = _dt.fromisoformat(upd).timestamp()
+            except Exception:  # noqa: BLE001
+                ts = 0
+            link_el = e.find("a:link", ns)
+            out.append({"ticker": ticker, "company": company.strip(),
+                        "title": f"{ticker} {form} 当期报告",
+                        "url": link_el.get("href") if link_el is not None
+                        else "",
+                        "ts": ts})
+        return out
+    except Exception:  # noqa: BLE001
+        return []

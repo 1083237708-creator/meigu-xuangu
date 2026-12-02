@@ -4,14 +4,22 @@
 字段口径（~分隔，实测 73 字段）：[1]名称 [3]现价 [4]昨收 [6]成交量(股)
 [32]涨跌幅% [37]成交额(美元) [46]英文名；涨跌幅以现价/昨收自算为准。
 产物 intraday.json：
-  generated_at 生成时间（美东）/ mode 快照类型（live 盘中 / close 收盘）
+  generated_at 生成时间（美东）/ generated_at_bj 生成时间（北京）
+  mode 快照类型（live 盘中 / close 收盘）
+  session      当前时段段（盘前/盘中/盘后/夜盘/周末休市，美东时钟判定，
+               含四时段进度条数据与夜盘无报价源标注）
+  news         市场新闻流（Nasdaq RSS 媒体 + SEC EDGAR 8-K 公告双源，
+               英文标题关键词利好标记；见 app/market_news.py）
   indices      SPY/QQQ/IWM/DIA/VIXY 现值与涨跌
   breadth      {total, up, down, flat} 池内涨跌家数
   surge_up / surge_down  强势/弱势家数（美股无涨跌停，以 ±5% 计）
   top_gainers  涨幅榜 Top 50 / top_losers 跌幅榜 Top 30
   top_amount   成交额榜 Top 50 / top_volume 成交量榜 Top 30
   每条：{c 代码, s 代码, n 名称, p 现价, pct 涨跌幅%, amount 成交额(美元),
-         volume 成交量(股)}
+         volume 成交量(股), ext? 延长时段价 {price, pct, label, src}}
+延长时段价：腾讯 73 字段实测无盘前/盘后价字段，故走 Yahoo（app/extended.py，
+仅 GitHub Actions 出口可用，本机不可达时自动缺失）；夜盘免费源无覆盖，
+overnight_price_available 恒 False，严禁用盘后价冒充夜盘价。
 数据护栏：解析到的股票 < MIN_COUNT（默认 80）只 → 报错退出、不写文件。
 用法：python tools/build_intraday.py [--out site] [--min-count 80]
 可被 build_site.py import：build_snapshot() 返回 dict，write_snapshot() 落盘。
@@ -23,7 +31,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, time as dtime
 
 import requests
 
@@ -31,10 +39,12 @@ try:
     from zoneinfo import ZoneInfo
 
     ET = ZoneInfo("America/New_York")
+    BJ = ZoneInfo("Asia/Shanghai")
 except Exception:  # noqa: BLE001
     from datetime import timezone
 
     ET = timezone.utc
+    BJ = timezone.utc
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -48,7 +58,49 @@ SURGE_PCT = 5.0
 
 QUOTE_NOTE = ("行情源：腾讯美股行情（qt.gtimg.cn），可能较交易所延迟约 15 分钟；"
               "美股无涨跌停制度，强势/弱势家数以单日 ±5% 计；"
-              "成交额缺失时以现价×成交量近似。")
+              "成交额缺失时以现价×成交量近似；"
+              "盘前/盘后延长时段价来自 Yahoo（行内小字标注），夜盘免费源无可靠"
+              "覆盖、不提供夜盘价（不以盘后价冒充）。")
+
+# 美东四时段（本地时钟，zoneinfo 自动处理夏令/冬令时）
+_SEGMENTS = [
+    ("pre", "盘前", "04:00", "09:30"),
+    ("regular", "盘中", "09:30", "16:00"),
+    ("post", "盘后", "16:00", "20:00"),
+    ("overnight", "夜盘", "20:00", "04:00"),
+]
+
+
+def session_info(now_et: datetime | None = None) -> dict:
+    """按美东时钟判定当前时段。夜盘免费源无可靠报价，恒标不可用。"""
+    now = now_et or datetime.now(ET)
+    bj = now.astimezone(BJ)
+    t = now.time()
+    if now.weekday() >= 5:
+        key = "closed"
+    elif dtime(4, 0) <= t < dtime(9, 30):
+        key = "pre"
+    elif dtime(9, 30) <= t < dtime(16, 0):
+        key = "regular"
+    elif dtime(16, 0) <= t < dtime(20, 0):
+        key = "post"
+    else:
+        key = "overnight"
+    segmap = {k: (n, s, e) for k, n, s, e in _SEGMENTS}
+    name, start, end = segmap.get(key, ("周末休市", "", ""))
+    info = {
+        "key": key, "name": name, "start_et": start, "end_et": end,
+        "now_et": now.strftime("%Y-%m-%d %H:%M ET"),
+        "now_bj": bj.strftime("%Y-%m-%d %H:%M 北京"),
+        "overnight_price_available": False,
+        "segments": [{"key": k, "name": n, "start": s, "end": e,
+                      "active": k == key} for k, n, s, e in _SEGMENTS],
+    }
+    if key == "overnight":
+        info["note"] = "夜盘暂无可靠报价源，以下为盘后收盘参考（常规时段收盘价）"
+    elif key == "closed":
+        info["note"] = "周末休市，以下为最近交易日收盘参考"
+    return info
 
 
 def _f(x) -> float | None:
@@ -136,9 +188,42 @@ def build_snapshot() -> dict:
                 "close": by_t[t]["p"], "chg": by_t[t]["pct"]}
                for t in INDEX_BAR if t in by_t]
     by_pct = sorted(rows, key=lambda r: -r["pct"])
+
+    # —— 时段 + 延长时段价（仅盘前/盘后尝试 Yahoo，失败自动缺失不中断） ——
+    sess = session_info()
+    if sess["key"] in ("pre", "post"):
+        try:
+            from app.extended import fetch_extended
+
+            ext_map = fetch_extended([r["c"] for r in rows], sess["key"],
+                                     datetime.now(ET))
+            for r in rows:
+                e = ext_map.get(r["c"])
+                if e:
+                    r["ext"] = {"price": e["price"], "pct": e["pct"],
+                                "label": sess["name"], "src": e["src"]}
+            sess["ext_source"] = "Yahoo 延长时段" if ext_map else None
+            sess["ext_count"] = len(ext_map)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 延长时段价拉取异常（缺失）：{str(e)[:100]}", flush=True)
+            sess["ext_source"] = None
+            sess["ext_count"] = 0
+
+    # —— 市场新闻流（双源，失败降级为空，不中断快照） ——
+    try:
+        from app.market_news import market_news
+
+        news = market_news(tickers)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 新闻流拉取异常（缺失）：{str(e)[:100]}", flush=True)
+        news = {"items": [], "note": "新闻流拉取失败（缺失）", "bullish_count": 0}
+
     snap = {
         "generated_at": datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
+        "generated_at_bj": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S 北京"),
         "mode": "live",
+        "session": sess,
+        "news": news,
         "indices": indices,
         "breadth": {"total": len(rows), "up": up, "down": down,
                     "flat": len(rows) - up - down},
@@ -154,6 +239,9 @@ def build_snapshot() -> dict:
     }
     print(f"[info] 快照完成：解析 {len(rows)} 只，涨 {up} / 跌 {down}，"
           f"强势 {snap['surge_up']} / 弱势 {snap['surge_down']}，"
+          f"时段 {sess['name']}，延长价 {sess.get('ext_count', 0)} 只，"
+          f"新闻 {len(news.get('items', []))} 条（利好 "
+          f"{news.get('bullish_count', 0)}），"
           f"耗时 {time.time() - t0:.0f}s", flush=True)
     return snap
 

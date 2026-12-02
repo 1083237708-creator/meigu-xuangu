@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 .venv/
 FIX-REPORT.md
+UPGRADE-REPORT.md

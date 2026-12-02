@@ -105,6 +105,7 @@ const sgn = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(2) +
 const dirTxt = d => d > 0 ? '<span class="dir up">▲ 多</span>' : (d < 0 ? '<span class="dir down">▼ 空</span>' : '<span class="dir flat">● 中性</span>');
 const scoreColor = c => c >= 62 ? "#2ebd85" : c >= 55 ? "#f0b90b" : c >= 45 ? "#8b96a5" : "#ef5350";
 const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿" : (v >= 1e4 ? (v / 1e4).toFixed(1) + "万" : "" + v));
+const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const usdTxt = v => v == null ? "—" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + "M" : (Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + "K" : fmt(v, 0)));
 
 function spark(cv, data, color){
@@ -151,7 +152,7 @@ function intraCard(r, i, kind){
   return `<div class="card" onclick="openDetail('${r.s}')">
     <div class="rank">${i + 1}</div>
     <div class="grow"><div class="nm">${r.n}</div>
-    <div class="cd">${r.c} · 现价 ${fmt(r.p)} · 成交额 $${amtTxt(r.amount)}</div></div>
+    <div class="cd">${r.c} · 现价 ${fmt(r.p)} · 成交额 $${amtTxt(r.amount)}${r.ext ? `<br>${r.ext.label} <span style="color:var(--txt)">${fmt(r.ext.price)}</span> <span class="${cls(r.ext.pct)}">${sgn(r.ext.pct)}</span> <span style="font-size:10px">（${r.ext.src || "延长时段"}）</span>` : ""}</div></div>
     ${right}</div>`;
 }
 async function loadIntra(force){
@@ -168,9 +169,28 @@ async function loadIntra(force){
     const list = (rows, kind) => rows && rows.length
       ? rows.map((x, i) => intraCard(x, i, kind)).join("")
       : '<p class="muted">暂无数据</p>';
+    // —— 时段进度条（session 段缺失时整段跳过，兼容旧快照） ——
+    const sess = s.session || null;
+    const sessHtml = sess ? `<div style="display:flex;gap:6px;margin-bottom:6px">${(sess.segments || []).map(g =>
+      `<div style="flex:1;text-align:center;padding:6px 2px;border-radius:8px;border:1px solid ${g.active ? "var(--gold)" : "var(--line)"};background:${g.active ? "rgba(240,185,11,.12)" : "var(--card)"}">
+        <div style="font-size:13px;font-weight:${g.active ? "700" : "400"};color:${g.active ? "var(--gold)" : "var(--sub)"}">${g.name}</div>
+        <div style="font-size:10px;color:var(--sub)">${g.start}–${g.end} ET</div></div>`).join("")}</div>
+      <p class="muted" style="margin:0 2px 8px">当前时段：<b style="color:var(--gold)">${sess.name}</b>${sess.start_et ? `（${sess.start_et}–${sess.end_et} ET）` : ""} · 美东 ${sess.now_et || "—"} · ${sess.now_bj || ""}${sess.note ? `<br><span style="color:#ffd75e">${sess.note}</span>` : ""}</p>` : "";
+    // —— 市场新闻流（news 段缺失时整段跳过） ——
+    const newsHtml = s.news ? `<h2 class="sec">市场新闻 · 利好 ${s.news.bullish_count ?? 0} 条</h2>` +
+      ((s.news.items || []).length ? s.news.items.map(n =>
+        `<div class="box" style="padding:9px 12px;margin-bottom:6px">
+          <div style="font-size:11px;margin-bottom:3px"><span class="tag" style="margin-left:0;background:${n.kind === "公告" ? "#274b3a" : "#2b3a55"};color:${n.kind === "公告" ? "#7fd8a8" : "#9db8e8"}">${n.kind || "媒体"}</span>
+          ${n.bullish ? `<span class="tag" style="background:#5a4510;color:#ffd75e">利好${n.note ? " · " + esc(n.note) : ""}</span>` : ""}
+          <span class="muted">${esc(n.source || "")} · ${esc(n.time || "")}</span></div>
+          <div style="line-height:1.45">${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--txt);text-decoration:none">${esc(n.title)}</a>` : esc(n.title)}</div>
+        </div>`).join("")
+      : '<p class="muted">暂无新闻（数据源暂缺）</p>') +
+      `<p class="muted">${esc(s.news.note || "")}</p>` : "";
     $("#v-intra").innerHTML = `
-      <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 更新于 ${s.generated_at || "—"}
+      <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 更新于 ${s.generated_at || "—"}${s.generated_at_bj ? `（${s.generated_at_bj}）` : ""}
       · 个股详情为最近收盘数据（点任意股票查看）</p>
+      ${sessHtml}
       <div class="grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:8px">
         <div class="cell"><div class="k">上涨 / 下跌 / 平盘（池内）</div>
           <div class="v"><span class="up">${b.up ?? "—"}</span> / <span class="down">${b.down ?? "—"}</span> / ${b.flat ?? "—"}</div></div>
@@ -183,9 +203,10 @@ async function loadIntra(force){
       <h2 class="sec">成交额榜 Top 50</h2>${list(s.top_amount, "amt")}
       <h2 class="sec">成交量榜 Top 30</h2>${list(s.top_volume, "vol")}
       <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}
+      ${newsHtml}
       ${s.quote_note ? `<p class="muted" style="margin-top:10px">${s.quote_note}</p>` : ""}`;
   } catch (e) {
-    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（美股时段每 15 分钟更新一次，收盘后为收盘快照）。</p>';
+    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（24h 分时段更新：盘前/盘中/盘后每 15 分钟、夜盘每 30 分钟，收盘后为收盘快照）。</p>';
   }
 }
 
@@ -329,6 +350,21 @@ function renderDetailInner(){
   } else if (!s.etf) {
     shortBlock = `<div class="box"><h3>做空成交量（FINRA Reg SHO）</h3><div class="muted">仅评分榜 Top 50 计算做空数据，本股未覆盖（或 FINRA 文件暂无此代码）。</div></div>`;
   }
+  // 新闻与公告（SEC 8-K · 近 30 天）
+  let newsBlock = "";
+  if (s.news) {
+    const nw = s.news;
+    if (nw.available && (nw.items || []).length) {
+      const rows = nw.items.map(n =>
+        `<div class="kv"><span class="k">${n.date} · ${n.form || "8-K"}</span><span class="val">${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">${esc(n.title)}</a>` : esc(n.title)}</span></div>`).join("");
+      newsBlock = `<div class="box"><h3>新闻与公告（SEC 8-K · 近 30 天）</h3>${rows}
+        <div class="muted" style="margin-top:4px">来源：SEC EDGAR 申报流（公告口径）；标题为申报类型与事项编号，点开看申报原文。市场媒体新闻见「盘中」页新闻流。</div></div>`;
+    } else {
+      newsBlock = `<div class="box"><h3>新闻与公告（SEC 8-K · 近 30 天）</h3><div class="muted">${esc(nw.note || "暂无 8-K 申报")}</div></div>`;
+    }
+  } else if (!s.etf) {
+    newsBlock = `<div class="box"><h3>新闻与公告（SEC 8-K · 近 30 天）</h3><div class="muted">仅评分榜 Top 50 计算个股新闻，本股未覆盖。</div></div>`;
+  }
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.code} · ${s.name_en || ""}</span>
@@ -371,6 +407,7 @@ function renderDetailInner(){
     ${fvgBlock}
     ${insiderBlock}
     ${shortBlock}
+    ${newsBlock}
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
   const cv = $("#kcv"); if (cv && s.k) drawKline(cv, s.k);
 }
@@ -400,7 +437,7 @@ function renderIdxRow(){
 function renderFoot(){
   $("#foot").innerHTML = `数据为美股收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
     生成于 ${D.generated_at} · ${(D.stats || {}).pool_note || ""}<br>
-    数据源：K线/行情 腾讯美股通道（前复权）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO<br>
+    数据源：K线/行情 腾讯美股通道（前复权）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）<br>
     美股量化选股引擎（形态/技术/四论/战法综合评分 + FVG）· 仅供研究，不构成投资建议`;
 }
 fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); }).then(d => {

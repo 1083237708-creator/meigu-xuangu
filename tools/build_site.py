@@ -6,7 +6,8 @@ VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物�
   site/data/<TICKER>.json  每只一个独立文件（快照 + 130 日 K 线含 FVG 区间
                             标注 + 综合评分/分项/共振/形态/战法/四论/关键价位
                             + FVG 列表；评分榜 Top 50 另有 insider 内部人
-                            交易汇总与 short 做空量占比两段特色数据）
+                            交易汇总、short 做空量占比、news 近 30 天 8-K
+                            申报列表三段特色数据）
   site/index.json          搜索索引（代码/中英文名/评分/现价/涨跌幅）+
                             评分榜 Top 50 + 指数条（ETF 代理）数据
   site/index.html          搜索优先的手机单页站（模板 tools/site_index_template.html）
@@ -168,6 +169,18 @@ def _insider_one(ticker: str):
                         "note": f"内部人数据异常（缺失）：{str(e)[:80]}"}
 
 
+def _news_one(ticker: str):
+    """worker：单只近 30 天 8-K 列表（详情页「新闻与公告」，异常吞掉标缺失）。"""
+    try:
+        from app.special import edgar_recent_8k
+
+        return ticker, edgar_recent_8k(ticker, days=30, limit=8)
+    except Exception as e:  # noqa: BLE001
+        return ticker, {"available": False, "source": "SEC EDGAR 8-K",
+                        "items": [],
+                        "note": f"新闻数据异常（缺失）：{str(e)[:80]}"}
+
+
 def _build_index(data_mod, ticker: str, name: str) -> dict | None:
     df = data_mod.get_bars(ticker, count=60)
     if len(df) < 2:
@@ -270,6 +283,25 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] FINRA 做空步骤异常（不中断）：{str(e)[:120]}", flush=True)
 
+    # —— 个股新闻：Top 50 补近 30 天 SEC 8-K 列表（公告口径） ——
+    news_ok = 0
+    if top_special:
+        try:
+            with Pool(min(4, args.procs)) as pool:
+                for ticker, ndata in pool.imap_unordered(_news_one, top_special):
+                    p = os.path.join(data_dir, f"{ticker}.json")
+                    with open(p, encoding="utf-8") as f:
+                        rec = json.load(f)
+                    rec["news"] = ndata
+                    with open(p, "w", encoding="utf-8") as f:
+                        json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+                    if ndata.get("available"):
+                        news_ok += 1
+            print(f"[info] 个股新闻（8-K）完成：Top {len(top_special)} 中 "
+                  f"{news_ok} 只可用", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 个股新闻步骤异常（不中断）：{str(e)[:120]}", flush=True)
+
     top_ranked = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:50]]
     trade_date = ""
     if search_idx:
@@ -288,6 +320,7 @@ def main() -> None:
                   "per_stock_s": round(elapsed / max(len(codes), 1), 3),
                   "special_top_n": SPECIAL_TOP_N,
                   "insider_stocks": insider_ok, "short_stocks": short_ok,
+                  "news_stocks": news_ok,
                   "pool_note": "美股龙头精选池（标普/纳指核心，149 只个股）+ 5 个 ETF 代理，共 154 个标的，非全市场"},
     }
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
@@ -316,8 +349,14 @@ def main() -> None:
                  "amount": int(x["p"] * x["vol"]) if x.get("vol") else None,
                  "volume": x["vol"]} for x in search_idx]
         by_pct = sorted(rows, key=lambda r: -(r["pct"] or 0))
+        from datetime import datetime as _dt
+
         snap = {
             "generated_at": index["generated_at"], "mode": "close",
+            "generated_at_bj": _dt.now(bi.BJ).strftime("%Y-%m-%d %H:%M:%S 北京"),
+            "session": bi.session_info(),
+            "news": {"items": [], "note": "收盘派生快照未附新闻流（缺失），"
+                                          "新闻见盘中快照与个股详情"},
             "indices": [{"code": i["code"], "name": i["name"],
                          "close": i["close"], "chg": i["chg"]} for i in indices],
             "breadth": {"total": len(rows),
