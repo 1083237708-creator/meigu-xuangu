@@ -34,6 +34,16 @@
   .cd{color:var(--sub); font-size:11px; margin-top:1px}
   .tag{display:inline-block; font-size:10px; padding:0 4px; border-radius:3px;
     background:#274b3a; color:#7fd8a8; margin-left:5px; vertical-align:1px}
+  .etag{display:inline-block; font-size:10px; padding:0 5px; border-radius:3px;
+    background:#2a3342; color:#aeb9c6; margin-left:5px; vertical-align:1px}
+  .etag.lev{background:#4d3d10; color:#f5cf5e}
+  .etag.inv{background:#4d2320; color:#ff9d9a}
+  .chips{display:flex; gap:6px; flex-wrap:wrap; margin:8px 0}
+  .chipbtn{padding:5px 11px; border-radius:16px; border:1px solid var(--line);
+    background:var(--card); color:var(--sub); font-size:12px; cursor:pointer}
+  .chipbtn.on{color:var(--gold); border-color:var(--gold); font-weight:700}
+  .etfsel{padding:9px 8px; border-radius:10px; border:1px solid var(--line);
+    background:var(--card); color:var(--txt); font-size:13px}
   .rank{flex:0 0 auto; width:26px; text-align:center; color:var(--sub); font-weight:700; font-size:13px}
   .price{text-align:right}
   .price .p{font-size:16px; font-weight:600}
@@ -85,6 +95,7 @@
 <main>
   <section class="view" id="v-home"></section>
   <section class="view" id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section>
+  <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 清单…</p></section>
   <section class="view" id="v-search">
     <div class="searchbox"><input id="q" type="search" placeholder="输入代码或公司名，如：NVDA / 英伟达 / Apple" autocomplete="off"></div>
     <div id="sres"><p class="muted">美股龙头精选池共 <span id="total_n"></span> 只（非全市场），输入即搜，点任意一只看综合分析。</p></div>
@@ -95,6 +106,7 @@
 <nav>
   <button data-v="home" class="on">总览</button>
   <button data-v="intra">盘中</button>
+  <button data-v="etf">ETF</button>
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
 </nav>
@@ -703,13 +715,36 @@ function drawTfChart(cv, ser){
     g.fillText(ser.c[ci].toFixed(2), W - padR + 4, Y(ser.c[ci]) + 3);
   }
 }
+const TF_LABEL = { "1m": "1 分钟", "5m": "5 分钟", "15m": "15 分钟", "30m": "30 分钟", "60m": "60 分钟" };
+const TF_PREF = ["5m", "1m", "15m", "30m", "60m"]; // 空档回退顺序：优先 5m
+const tfEmpty = ser => !ser || !ser.c || ser.c.length === 0;
 function setTf(tf){
-  curTf = tf;
+  // 所选档位序列为空（如 1m 键存在但零 bar）：自动切到第一个非空档位
+  // 并在图区上方出提示行，绝不留一片空白；手动点回空档位同样处理
+  const note = $("#tfNote");
+  let eff = tf;
+  if (curSeries && tfEmpty(curSeries[tf])) {
+    eff = TF_PREF.find(k => curSeries[k] && !tfEmpty(curSeries[k])) || null;
+    if (note) {
+      note.style.display = "";
+      note.textContent = eff
+        ? `${TF_LABEL[tf] || tf}数据暂缺，已自动切换 ${TF_LABEL[eff] || eff}`
+        : "各档位分时数据暂缺";
+    }
+  } else if (note) {
+    note.style.display = "none"; note.textContent = "";
+  }
+  if (eff == null) { // 全部档位皆空：只留提示，不绘制
+    document.querySelectorAll("[data-tfbtn]").forEach(b =>
+      b.style.borderColor = b.dataset.tfbtn === tf ? "var(--gold)" : "var(--line)");
+    return;
+  }
+  curTf = eff;
   document.querySelectorAll("[data-tfbtn]").forEach(b =>
-    b.style.borderColor = b.dataset.tfbtn === tf ? "var(--gold)" : "var(--line)");
+    b.style.borderColor = b.dataset.tfbtn === eff ? "var(--gold)" : "var(--line)");
   const cv = $("#tfcv");
-  if (cv && curSeries && curSeries[tf]) {
-    const ser = curSeries[tf];
+  if (cv && curSeries && curSeries[eff]) {
+    const ser = curSeries[eff];
     if (cv._cross != null && cv._cross >= ser.c.length) cv._cross = ser.c.length - 1;
     drawTfChart(cv, ser);
     updTfinfo(cv._cross != null ? cv._cross : ser.c.length - 1);
@@ -749,6 +784,7 @@ async function loadTfBox(ticker){
       <div style="margin:8px 0 4px">${tfKeys.map(k =>
         `<span class="pill" data-tfbtn="${k}" style="cursor:pointer;${k === curTf ? "border-color:var(--gold)" : ""}" onclick="setTf('${k}')">${k}</span>`).join("")}
       <span class="muted">底色：蓝=杀戮区 · 金=Silver Bullet 窗口 · 紫线=当日常规时段 VWAP</span></div>
+      <div class="muted" id="tfNote" style="display:none;margin:2px 0;color:var(--gold)"></div>
       <canvas class="chart" id="tfcv"></canvas>
       <div class="kinfo" id="tfinfo">按住分时图左右滑动，可查看每根 bar 的开 / 高 / 低 / 收与成交量。</div>
       <div class="muted">来源：${esc((curSeries.src || {})["15m"] ? "1m/5m Yahoo 原生；15m/30m/60m 由 5m 重采样（resampled_from_5m）" : "Yahoo 分钟线")}</div>`
@@ -775,12 +811,97 @@ async function loadTfBox(ticker){
   }
 }
 
+/* ---------- ETF 专栏（全市场，与个股池严格分开） ---------- */
+const etfState = { data: null, cat: "all", q: "", sort: "amt", shown: 0, lastRows: [] };
+const ETF_PAGE = 120;
+async function loadEtf(force){
+  if (etfState.data && !force) { etfRender(); return; }
+  try {
+    const r = await fetch("etf.json", { cache: "no-store" });
+    if (!r.ok) throw new Error("http " + r.status);
+    etfState.data = await r.json();
+    etfRender();
+  } catch (e) {
+    $("#v-etf").innerHTML = '<p class="muted" style="padding:16px 2px">ETF 数据暂不可用（etf.json 缺失），下个快照周期自动补上。</p>';
+  }
+}
+function etfFiltered(){
+  const d = etfState.data; if (!d) return [];
+  let rows = (d.rows || []).slice();
+  if (etfState.cat !== "all") rows = rows.filter(r => r.cat === etfState.cat);
+  const q = etfState.q.trim(), qu = q.toUpperCase();
+  if (q) rows = rows.filter(r => r.c.includes(qu) || (r.n || "").toUpperCase().includes(qu) || (r.cn || "").includes(q));
+  const s = etfState.sort;
+  if (s === "pctD") rows.sort((a, b) => (b.pct ?? -1e9) - (a.pct ?? -1e9));
+  else if (s === "pctA") rows.sort((a, b) => (a.pct ?? 1e9) - (b.pct ?? 1e9));
+  else if (s === "vol") rows.sort((a, b) => (b.vol || 0) - (a.vol || 0));
+  else rows.sort((a, b) => (b.amt || 0) - (a.amt || 0));
+  return rows;
+}
+function etfCard(r){
+  const tagCls = r.cat === "lev" ? "etag lev" : r.cat === "inv" ? "etag inv" : "etag";
+  const click = r.det ? ` onclick="openDetail('${r.c}')" style="cursor:pointer"` : "";
+  return `<div class="card"${click}>
+    <div class="grow"><div class="nm">${esc(r.cn || r.n || r.c)} <span class="muted" style="font-weight:400">${r.c}</span><span class="${tagCls}">${esc(r.lab || "")}</span></div>
+    <div class="cd">${esc(r.n || "")} · 量 ${volTxt(r.vol)}股 · 额 $${amtTxt(r.amt)}${r.det ? ' · <span style="color:var(--gold)">详情 ›</span>' : ""}</div></div>
+    ${r.spark ? `<canvas class="etfspark" data-t="${r.c}" style="width:64px;height:20px;flex:0 0 auto"></canvas>` : ""}
+    <div class="price"><div class="p">${fmt(r.p)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div>
+  </div>`;
+}
+function etfRender(){
+  const d = etfState.data; if (!d) return;
+  etfState.shown = ETF_PAGE;
+  const cats = [["all", "全部"], ["plain", "普通"], ["lev", "杠杆做多"], ["inv", "反向做空"]];
+  $("#v-etf").innerHTML =
+    `<div class="box"><h3>美股 ETF 全市场（${d.list_count} 只）</h3>
+     <div class="kv"><span class="k">清单来源</span><span class="val">${esc(d.list_source || "缺失")}</span></div>
+     <div class="kv"><span class="k">行情覆盖</span><span class="val">${d.quote_count} 只 · 更新 ${esc(d.generated_at_bj || "")}</span></div>
+     <div class="kv"><span class="k">分类构成</span><span class="val">普通 ${(d.cats || {}).plain ?? "—"} · 杠杆做多 ${(d.cats || {}).lev ?? "—"} · 反向做空 ${(d.cats || {}).inv ?? "—"}</span></div>
+     <p class="muted" style="margin:6px 0 0">${esc(d.caliber || "")}。${esc(d.note || "")}。带「详情 ›」的为成交额 Top 30，可点开看 K线十字线 / SMC / 量价分布 / 指标 / 策略全套（PEAD、内部人、做空等不适用项按缺失呈现）；其余标的展示行情与近 60 日迷你走势（日构建口径）。</p></div>` +
+    `<div class="chips">${cats.map(([k, t]) => `<button class="chipbtn${etfState.cat === k ? " on" : ""}" data-cat="${k}" onclick="etfSetCat('${k}')">${t}</button>`).join("")}</div>` +
+    `<div style="display:flex;gap:8px;margin-bottom:8px">
+       <input id="etfQ" type="search" placeholder="搜 ETF 代码/名称，如 SQQQ" autocomplete="off"
+         style="flex:1;font-size:15px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--txt);outline:none">
+       <select class="etfsel" id="etfSort">
+         <option value="amt">按成交额</option><option value="pctD">按涨幅</option>
+         <option value="pctA">按跌幅</option><option value="vol">按成交量</option>
+       </select></div>` +
+    `<div id="etfList"></div><div id="etfMoreWrap"></div><p class="muted" id="etfCount" style="margin-top:8px"></p>`;
+  const q = $("#etfQ");
+  q.addEventListener("input", () => { etfState.q = q.value; etfState.shown = ETF_PAGE; etfPaintList(); });
+  $("#etfSort").addEventListener("change", e => { etfState.sort = e.target.value; etfState.shown = ETF_PAGE; etfPaintList(); });
+  etfPaintList();
+}
+function etfSetCat(k){
+  etfState.cat = k; etfState.shown = ETF_PAGE;
+  document.querySelectorAll("#v-etf .chipbtn[data-cat]").forEach(b =>
+    b.classList.toggle("on", b.dataset.cat === k));
+  etfPaintList();
+}
+function etfMore(){ etfState.shown += ETF_PAGE; etfPaintList(); }
+function etfPaintList(){
+  const rows = etfFiltered();
+  etfState.lastRows = rows;
+  const slice = rows.slice(0, etfState.shown);
+  $("#etfList").innerHTML = slice.map(etfCard).join("") ||
+    '<p class="muted" style="padding:12px 2px">没有匹配的 ETF。</p>';
+  $("#etfMoreWrap").innerHTML = rows.length > etfState.shown
+    ? `<button class="chipbtn" style="width:100%;padding:10px" onclick="etfMore()">加载更多（已显示 ${slice.length}/${rows.length}）</button>` : "";
+  $("#etfCount").textContent = `当前筛选共 ${rows.length} 只。ETF 行情走盘中快照通道刷新；迷你走势与详情为日构建口径。`;
+  const byT = {}; slice.forEach(r => byT[r.c] = r);
+  document.querySelectorAll("#etfList canvas.etfspark").forEach(cv => {
+    const r = byT[cv.dataset.t];
+    if (r && r.spark) spark(cv, r.spark, r.spark[r.spark.length - 1] >= r.spark[0] ? "#2ebd85" : "#ef5350");
+  });
+}
+
 function switchView(v){
   document.querySelectorAll(".view").forEach(e => e.classList.remove("on"));
   $("#v-" + v).classList.add("on");
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);
   if (v === "intra") loadIntra(false);
+  if (v === "etf") loadEtf(false);
   if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
   if (v === "search") setTimeout(() => $("#q").focus(), 50);
 }

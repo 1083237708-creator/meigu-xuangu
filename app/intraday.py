@@ -80,7 +80,11 @@ def fetch_chart(ticker: str, interval: str, range_: str,
                         "c": float(c),
                         "v": float(vols[i]) if i < len(vols) and vols[i] is not None else 0.0,
                     })
-                return bars or None
+                if bars:
+                    return bars
+                # 响应成功但零 bar（如 Yahoo 1m 偶发空响应）：不立即判缺失，
+                # 抛错走重试路径（双 host × 2 次），全部为空才返回 None
+                raise RuntimeError("空 bars")
             except Exception:  # noqa: BLE001
                 time.sleep(0.5 * (attempt + 1))
     return None

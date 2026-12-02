@@ -268,7 +268,14 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
                            "15m": "resampled_from_5m", "30m": "resampled_from_5m",
                            "60m": "resampled_from_5m"}}
             if bars1:
-                ser["1m"] = tfm.trim_series(bars1, 390, regular_only=True)
+                ser1 = tfm.trim_series(bars1, 390, regular_only=True)
+                if not ser1["c"]:
+                    # 常规时段过滤后为空（如盘前快照只有盘前 bar）：退回
+                    # 全时段口径；仍为空则不写 1m 键——绝不发出空序列，
+                    # 否则前端会误判「有 1m 档」却画出一片空白
+                    ser1 = tfm.trim_series(bars1, 390)
+                if ser1["c"]:
+                    ser["1m"] = ser1
             ser["5m"] = tfm.trim_series(bars5, 200)
             ser["15m"] = tfm.trim_series(bars15, 160)
             ser["30m"] = tfm.trim_series(bars30, 110)
@@ -493,6 +500,15 @@ def main() -> None:
     snap = build_snapshot()  # 数据不足会抛错 → 非零退出、不写文件
     write_snapshot(snap, path)
     print(f"[done] intraday.json → {path}", flush=True)
+    # ETF 专栏：并入同一快照通道（写 <out>/etf.json，随整站 artifact
+    # 合并部署）；失败只跳过 ETF，不影响盘中快照本体
+    try:
+        import build_etf
+
+        build_etf.build_etf_section(args.out, with_details=False)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] ETF 专栏构建失败（不影响盘中快照）：{str(e)[:120]}",
+              flush=True)
 
 
 if __name__ == "__main__":

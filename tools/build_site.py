@@ -419,6 +419,16 @@ def main() -> None:
             json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
         print("[info] intraday.json 收盘快照已生成（index 派生口径）", flush=True)
 
+    # —— ETF 专栏（日构建）：清单+分类+行情+spark+Top30 详情 → etf.json ——
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import build_etf
+
+        build_etf.build_etf_section(args.out, with_details=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] ETF 专栏日构建失败（不影响个股站）：{str(e)[:120]}",
+              flush=True)
+
     print(f"[done] 成功 {len(search_idx)}/{len(codes)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(codes), 1):.2f}s"
           f"（{args.procs} 进程墙钟）→ {args.out}", flush=True)
