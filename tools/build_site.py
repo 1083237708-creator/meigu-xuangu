@@ -21,6 +21,9 @@ VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物�
                             工作流单独刷新，两边部署互不冲掉对方文件）
 特色数据（app/special.py）：SEC EDGAR Form 4 近 30 天内部人买卖汇总、
 FINRA Reg SHO 最近 5 个交易日做空成交量占比；只给 Top 50 算，拉不到标缺失。
+指标台面（2026-12-03）：详情 JSON 的 inds 只含主流展示集（app/indicators.py
+的 DISPLAY_ORDER，附人话说明），其余指标只参与评分，inds_hidden 记隐藏数，
+页面如实注明；fib 段含扩展位/时间窗，fibchan 为斐波通道（自动锚定口径）。
 多进程并行（进程数 = CPU 核数），单只失败跳过计数、不中断。
 数据为当日收盘后静态快照，非实时行情（K 线源：腾讯美股前复权日线）。
 用法：python tools/build_site.py [--out site] [--limit N] [--procs N]
@@ -130,6 +133,21 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
     }
 
 
+def _display_inds(ind_list: list[dict]) -> list[dict]:
+    """台面展示过滤：只输出 DISPLAY_ORDER 内的指标（附人话说明 h），
+    其余指标只参与评分、不进详情 JSON（计数走 inds_hidden 如实注明）。"""
+    from app.indicators import DISPLAY_ORDER, IND_HINTS
+
+    by_key = {i["key"]: i for i in ind_list}
+    out = []
+    for k in DISPLAY_ORDER:
+        i = by_key.get(k)
+        if i:
+            out.append({"n": i["name"], "f": i["family"], "d": i["dir"],
+                        "txt": i["text"], "h": IND_HINTS.get(k, "")})
+    return out
+
+
 def _process_one(ticker: str):
     """worker：分析一只股票，返回 (ticker, record|None, err|None)。"""
     try:
@@ -137,6 +155,7 @@ def _process_one(ticker: str):
         from app.analyze import analyze
 
         r = analyze(ticker, count=400)
+        disp_inds = _display_inds(r["indicators"]["list"])
         df = data_mod.get_bars(ticker, count=400)
         last = df.iloc[-1]
         st = r["structure"]
@@ -180,13 +199,14 @@ def _process_one(ticker: str):
                     "obs": st["order_blocks"]},
             "vp": ui["vp"],
             "fib": ui["fib"],
+            "fibchan": ui.get("fib_channel"),
             "div": ui["div"],
             "piv": ui["pivots"],
             "avwap": ui["avwap"],
             "rvol": ui["rvol"],
             "st_line": (ui["supertrend"] or {}).get("line"),
-            "inds": [{"n": i["name"], "f": i["family"], "d": i["dir"], "txt": i["text"]}
-                     for i in r["indicators"]["list"]],
+            "inds": disp_inds,
+            "inds_hidden": len(r["indicators"]["list"]) - len(disp_inds),
             "fvg": {"list": fvg["list"], "counts": fvg["counts"],
                     "nearest_bull": ({k: fvg["nearest_bull"][k] for k in
                                       ("top", "bottom", "date", "status", "dist_pct")}

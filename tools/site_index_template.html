@@ -893,7 +893,7 @@ function renderDetailInner(){
   s.lvl.sup = s.lvl.sup || {}; s.lvl.res = s.lvl.res || {};
   s.res = s.res || {text: "—", voters: {}};
   s.score = s.score || {c: 0, lean: "—", action: "—", p: 0, t: 0, st: 0};
-  s.smc = s.smc || null; s.vp = s.vp || null; s.fib = s.fib || null;
+  s.smc = s.smc || null; s.vp = s.vp || null; s.fib = s.fib || null; s.fibchan = s.fibchan || null;
   s.chips = s.chips || null;
   s.div = s.div || []; s.piv = s.piv || null; s.avwap = s.avwap || [];
   const sc = s.score;
@@ -914,7 +914,8 @@ function renderDetailInner(){
   }).join("") : (s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无策略命中</span>');
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
-  const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
+  const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>${i.h ? `<div class="muted" style="font-size:11px;margin:-2px 0 5px">${i.h}</div>` : ""}`).join("");
+  const indsNote = s.inds_hidden ? `<div class="muted" style="margin-top:6px">另有 ${s.inds_hidden} 项辅助指标参与综合评分，不单独展示。</div>` : "";
   // FVG
   const fv = s.fvg || {list: [], counts: {}};
   const fvgNear = [
@@ -984,8 +985,22 @@ function renderDetailInner(){
       const fb = s.fib;
       const rows = fb.levels.map(([pct, lv]) =>
         `<div class="kv"><span class="k">回撤 ${fmt(pct, 1)}%</span><span class="val">${fmt(lv)}</span></div>`).join("");
+      const extRows = (fb.ext_levels || []).map(([pct, lv]) =>
+        `<div class="kv"><span class="k">扩展 ${fmt(pct, 1)}%（目标位）</span><span class="val">${fmt(lv)}</span></div>`).join("");
+      let tzRow = "";
+      if (fb.time_zones && fb.time_zones.next) {
+        const nx = fb.time_zones.next;
+        tzRow = `<div class="kv"><span class="k">斐波时间窗（腿起点 ${fb.time_zones.start_date} 起算）</span><span class="val">下一个：第 ${nx.n} 个交易日 · ${nx.date}${nx.est ? "（推估）" : ""}，变盘敏感日</span></div>`;
+      }
       parts.push(`<div class="kv"><span class="k">摆动腿</span><span class="val">${esc(fb.dir)} ${fmt(fb.from_price)}（${fb.from_date}）→ ${fmt(fb.to_price)}（${fb.to_date}）</span></div>
-        <div class="kv"><span class="k">现价所处档位 / 回撤深度</span><span class="val">${esc(fb.band)} · ${fmt(fb.depth_pct, 1)}%</span></div>${rows}`);
+        <div class="kv"><span class="k">现价所处档位 / 回撤深度</span><span class="val">${esc(fb.band)} · ${fmt(fb.depth_pct, 1)}%</span></div>${rows}${extRows}${tzRow}`);
+    }
+    if (s.fibchan) {
+      const fc = s.fibchan;
+      const crows = fc.levels.map(([pct, lv]) =>
+        `<div class="kv"><span class="k">通道 ${fmt(pct, 1)}%</span><span class="val">${fmt(lv)}</span></div>`).join("");
+      parts.push(`<div class="kv"><span class="k">斐波通道</span><span class="val">${esc(fc.dir)} · 宽 ${fmt(fc.width)} · 现价位于通道 ${fmt(fc.pos_pct, 1)}% 处</span></div>${crows}
+        <div class="muted" style="font-size:11px">${esc(fc.caliber || "")}</div>`);
     }
     if (s.piv) {
       parts.push(`<div class="kv"><span class="k">经典枢轴（${s.piv.base_date} H/L/C）</span><span class="val">P ${fmt(s.piv.p)} · R1 ${fmt(s.piv.r1)} · R2 ${fmt(s.piv.r2)} · S1 ${fmt(s.piv.s1)} · S2 ${fmt(s.piv.s2)}</span></div>`);
@@ -998,7 +1013,7 @@ function renderDetailInner(){
     } else {
       parts.push(`<div class="kv"><span class="k">RSI / MACD 背离</span><span class="val muted">近期无背离信号</span></div>`);
     }
-    fibBlock = `<div class="box"><h3>斐波回撤与背离 · 枢轴 / 锚定 VWAP</h3>${parts.join("")}</div>`;
+    fibBlock = `<div class="box"><h3>斐波那契（回撤 / 扩展 / 时间窗 / 通道）与背离 · 枢轴 / 锚定 VWAP</h3>${parts.join("")}</div>`;
   }
   // 内部人（SEC Form 4）
   let insiderBlock = "";
@@ -1113,7 +1128,7 @@ function renderDetailInner(){
     ${insiderBlock}
     ${shortBlock}
     ${newsBlock}
-    <div class="box"><h3>指标状态</h3>${inds}</div>`;
+    <div class="box"><h3>指标状态</h3>${inds}${indsNote}</div>`;
   const cv = $("#kcv");
   if (cv && s.k) {
     cv._cross = s.k.c.length - 1;

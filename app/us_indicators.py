@@ -7,6 +7,10 @@
   典型价的成交量加权标准差）；注：真·日内 VWAP 在盘中 tf 段（5m 口径）；
 - 斐波那契回撤：最近一段完整摆动腿（摆动低→高或高→低）的
   23.6/38.2/50/61.8/78.6 位与现价所处档位/回撤深度；
+  扩展位（同腿 127.2/161.8/261.8 目标位）、时间窗（腿起点后第
+  8/13/21/34/55/89 个交易日，超出数据按交易日历推估并标注）、
+  斐波通道（最近两同类摆动点连线为基线、异类摆动点定宽，通道内
+  斐波分档，自动锚定口径）一并在此计算；
 - RSI / MACD 背离：摆动点配对判定——常规顶背离（价更高高、指标更低高）、
   常规底背离（价更低低、指标更高低）、隐藏看涨（价更高低、指标更低低）、
   隐藏看跌（价更低高、指标更高高）；只认最近摆动点（20 根内）；
@@ -153,11 +157,91 @@ def fib_retracement(df: pd.DataFrame) -> dict | None:
         if min(a, b) <= price <= max(a, b):
             band = f"{levels[j][0]}% ~ {levels[j + 1][0]}% 位之间"
             break
+    # 斐波扩展位：沿腿方向越过终点的 127.2 / 161.8 / 261.8 目标位
+    ext_levels = []
+    for pct in (127.2, 161.8, 261.8):
+        lv = lo + rng * pct / 100 if up_leg else hi - rng * pct / 100
+        ext_levels.append([pct, round(float(lv), 2)])
     return {"dir": "上行腿（低→高）" if up_leg else "下行腿（高→低）",
             "from_price": round(float(p1), 2), "to_price": round(float(p2), 2),
             "from_date": pd.Timestamp(tail["date"].iloc[i1]).strftime("%Y-%m-%d"),
             "to_date": pd.Timestamp(tail["date"].iloc[i2]).strftime("%Y-%m-%d"),
-            "levels": levels, "depth_pct": round(float(depth), 1), "band": band}
+            "levels": levels, "depth_pct": round(float(depth), 1), "band": band,
+            "ext_levels": ext_levels,
+            "time_zones": _fib_time_zones(tail, i1)}
+
+
+def _fib_time_zones(tail: pd.DataFrame, start_i: int) -> dict:
+    """斐波时间窗：以摆动腿起点为第 0 日，其后第 8/13/21/34/55/89 个
+    交易日为时间窗（变盘敏感日）。超出已有 K 线的按交易日历推估并标注。"""
+    dates = [pd.Timestamp(d) for d in tail["date"]]
+    last_i = len(dates) - 1
+    last_date = dates[last_i]
+    zones, nxt = [], None
+    for n in (8, 13, 21, 34, 55, 89):
+        gi = start_i + n
+        if gi <= last_i:
+            d, est = dates[gi], False
+        else:
+            rem = gi - last_i
+            d = last_date + pd.Timedelta(days=int(round(rem * 7 / 5)) + 1)
+            est = True
+        item = {"n": n, "date": d.strftime("%Y-%m-%d"), "est": est,
+                "passed": bool(d <= last_date and not est)}
+        zones.append(item)
+        if nxt is None and (est or d > last_date):
+            nxt = item
+    return {"start_date": dates[start_i].strftime("%Y-%m-%d"),
+            "zones": zones, "next": nxt}
+
+
+def fib_channel(df: pd.DataFrame) -> dict | None:
+    """斐波通道（自动三点口径）：趋势线取最近两个同类摆动点连线
+    （上升＝两摆动低点、下降＝两摆动高点），通道宽度取最近异类摆动点
+    到趋势线的垂直价差，通道内按 0/23.6/38.2/50/61.8/78.6/100% 分档、
+    外加 161.8% 扩展档；价位为按趋势线斜率外推到最新一根的数值。
+    非单边结构（高低点不同向）返回 None。"""
+    if len(df) < 80:
+        return None
+    tail = df.tail(200).reset_index(drop=True)
+    pts = _swing_points(tail, win=5)
+    highs = [p for p in pts if p[1] == "H"]
+    lows = [p for p in pts if p[1] == "L"]
+    if len(highs) < 2 or len(lows) < 2:
+        return None
+    (li1, _, lp1), (li2, _, lp2) = lows[-2], lows[-1]
+    (hi1, _, hp1), (hi2, _, hp2) = highs[-2], highs[-1]
+    x = len(tail) - 1
+    price = float(tail["close"].iloc[-1])
+
+    def line_at(a, b, xx):
+        (x1, p1), (x2, p2) = a, b
+        if x2 == x1:
+            return float(p2)
+        return float(p1 + (p2 - p1) * (xx - x1) / (x2 - x1))
+
+    fr = (0.0, 23.6, 38.2, 50.0, 61.8, 78.6, 100.0, 161.8)
+    if lp2 > lp1 and hp2 > hp1:  # 上升通道：基线＝两低点连线，向上分档
+        width = hp2 - line_at((li1, lp1), (li2, lp2), hi2)
+        if width <= 0:
+            return None
+        base = line_at((li1, lp1), (li2, lp2), x)
+        levels = [[f, round(base + f / 100 * width, 2)] for f in fr]
+        pos = (price - base) / width * 100
+        d = "上升通道（基线＝最近两摆动低点连线）"
+    elif lp2 < lp1 and hp2 < hp1:  # 下降通道：基线＝两高点连线，向下分档
+        width = line_at((hi1, hp1), (hi2, hp2), li2) - lp2
+        if width <= 0:
+            return None
+        base = line_at((hi1, hp1), (hi2, hp2), x)
+        levels = [[f, round(base - f / 100 * width, 2)] for f in fr]
+        pos = (base - price) / width * 100
+        d = "下降通道（基线＝最近两摆动高点连线）"
+    else:
+        return None
+    return {"dir": d, "width": round(float(width), 2),
+            "levels": levels, "pos_pct": round(float(pos), 1),
+            "caliber": "日线摆动点自动锚定（win=5），宽度为垂直价差近似"}
 
 
 def _rsi_series(close: pd.Series, n: int = 14) -> pd.Series:
@@ -246,7 +330,8 @@ def rvol(df: pd.DataFrame) -> dict | None:
 
 
 def compute_us_indicators(df: pd.DataFrame) -> dict:
-    """B 部分汇总：{pivots, vp, avwap, fib, div, supertrend, rvol}，缺失为 None/[]。"""
+    """B 部分汇总：{pivots, vp, avwap, fib, fib_channel, div, supertrend,
+    rvol}，缺失为 None/[]。"""
     def safe(fn):
         try:
             return fn(df)
@@ -257,6 +342,7 @@ def compute_us_indicators(df: pd.DataFrame) -> dict:
         "vp": safe(volume_profile),
         "avwap": safe(anchored_vwap) or [],
         "fib": safe(fib_retracement),
+        "fib_channel": safe(fib_channel),
         "div": safe(divergences) or [],
         "supertrend": safe(supertrend_value),
         "rvol": safe(rvol),
