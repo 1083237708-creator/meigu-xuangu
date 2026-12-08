@@ -8,6 +8,8 @@
        python tools/build_gex.py --out /tmp/gexout [--tickers SPY,QQQ]
 产物 gex.json：{generated_at, source, caliber, thresholds, covered[],
 missing[], details{ticker: payload}}。covered 按 |净 GEX| 降序。
+注意：build_site.py 的 GEX 步骤排在 ETF 专栏之后执行（ETF 专栏会重写
+部分详情 JSON，GEX 注入必须是最后一笔写，见 build_site.py 末尾步骤）。
 """
 from __future__ import annotations
 
