@@ -118,6 +118,58 @@
     border-radius:8px 0 0 8px; padding:8px 3px; letter-spacing:1px;
     line-height:1.5; max-height:46vh}
 </style>
+<style>
+  /* iOS v2 装饰层（2026-12-09）：只改表现层——令牌/玻璃铬层/圆角/动效，骨架与数据不动 */
+  :root{
+    --bg:#F2F2F7; --card:#FFFFFF; --card2:#F9F9FB; --line:rgba(60,60,67,.14);
+    --txt:#1C1C1E; --sub:rgba(60,60,67,.62); --up:#1F9D55; --down:#E8323A;
+    --gold:#007AFF; --blue:#007AFF; --sep:rgba(60,60,67,.14);
+    --glass:rgba(255,255,255,.68); --glass-hi:inset 0 1px 0 rgba(255,255,255,.5);
+    --accent-soft:rgba(0,122,255,.14);
+    --ease-spring:cubic-bezier(.32,.72,.24,1); --ease-out:cubic-bezier(.22,1,.36,1);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#000000; --card:#1C1C1E; --card2:#2C2C2E; --line:rgba(84,84,88,.5);
+      --txt:#FFFFFF; --sub:rgba(235,235,245,.62); --up:#32D74B; --down:#FF453A;
+      --gold:#0A84FF; --blue:#0A84FF; --sep:rgba(84,84,88,.5);
+      --glass:rgba(28,28,30,.62); --glass-hi:inset 0 1px 0 rgba(255,255,255,.12);
+      --accent-soft:rgba(10,132,255,.22);
+    }
+  }
+  body{font-family:-apple-system,"SF Pro Text","PingFang SC",system-ui,sans-serif}
+  .price .p,.idx .pr,.score .v,.cell .v,.bigscore .n{font-variant-numeric:tabular-nums}
+  header{background:var(--glass); -webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%); border-bottom:1px solid var(--sep);
+    box-shadow:var(--glass-hi)}
+  nav{background:var(--glass); -webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%); border-top:1px solid var(--sep);
+    box-shadow:var(--glass-hi)}
+  nav button{margin:5px 4px; padding:4px 0 3px; border-radius:999px;
+    transition:background-color .26s var(--ease-spring),color .18s}
+  nav button.on{background:var(--accent-soft)}
+  #refreshBtn{background:var(--glass); -webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%); border-color:var(--sep);
+    box-shadow:var(--glass-hi),0 8px 28px rgba(0,0,0,.12); transition:transform .12s var(--ease-out)}
+  #refreshBtn:active{transform:scale(.96)}
+  #refreshNote{background:var(--card); border-color:var(--line)}
+  .card,.box,.heat{border-radius:20px}
+  .idx,.cell,.etfsel{border-radius:12px}
+  .card,.idx,.cell{transition:transform .12s var(--ease-out),background-color .18s}
+  .card:active,.idx:active{transform:scale(.98)}
+  .kv,.th-item{border-bottom-color:var(--sep)}
+  .th-item .t{color:var(--txt); opacity:.88}
+  .bar{background:rgba(120,120,128,.18); border-radius:999px}
+  .view.on{animation:viewIn .24s var(--ease-spring)}
+  @keyframes viewIn{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
+  @media (prefers-reduced-transparency:reduce){
+    header,nav,#refreshBtn{background:var(--card); -webkit-backdrop-filter:none; backdrop-filter:none}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .view.on{animation:none} .card,.idx,.cell,nav button,#refreshBtn{transition:none}
+    .card:active,.idx:active,#refreshBtn:active{transform:none}
+  }
+</style>
 </head>
 <body>
 <header><div class="idxrow" id="idxrow"></div></header>
