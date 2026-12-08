@@ -44,6 +44,31 @@ jobs:
         with:
           path: site
 
+      # Fix 2026-12-08 (ported from agu-xuangu 47cdbf0): same metadata race
+      # as the snapshot streams (artifact uploaded, Deploy queried its
+      # metadata seconds later and got "No artifacts named github-pages
+      # were found"). Poll until visible, then 15s settle; if never
+      # visible, skip deploy gracefully (success).
+      - name: Wait for Pages artifact metadata
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 24); do
+            if curl -s -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+              | grep -q '"name": "github-pages"'; then
+              echo "github-pages artifact visible (attempt $i)"
+              sleep 15
+              exit 0
+            fi
+            echo "artifact metadata not yet visible (attempt $i/24), waiting 5s"
+            sleep 5
+          done
+          echo "::warning::github-pages artifact metadata did not appear within 120s; skipping deploy this run"
+          echo "deploy_ready=false" >> "$GITHUB_OUTPUT"
+
       - name: Deploy to GitHub Pages
         id: deploy
+        if: steps.wait.outputs.deploy_ready != 'false'
         uses: actions/deploy-pages@v4
