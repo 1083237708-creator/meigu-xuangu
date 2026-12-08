@@ -61,9 +61,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RID=$(gh api "repos/${{ github.repository }}/actions/workflows/daily-site.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          # 成功运行 ≠ github-pages 产物还在（产物会过期）。直接对没有产物
+          # 的运行执行 gh run download 会让整班失败（A股仓 2026-12-07/08
+          # 快照流全灭的同款死法）。故按时间倒序逐个核查最近的成功日更
+          # 运行，取第一个确实带有未过期 github-pages 产物的；一个都
+          # 没有则 run_id 留空，后续步骤全部跳过，本班以成功退出
+          # （skipped-no-artifact），等下一次日更发布重新播种产物。
+          RID=""
+          for id in $(gh api "repos/${{ github.repository }}/actions/workflows/daily-site.yml/runs?status=success&per_page=10" --jq '.workflow_runs[].id' || true); do
+            n=$(gh api "repos/${{ github.repository }}/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.name=="github-pages" and .expired==false)] | length' || echo 0)
+            case "$n" in ''|*[!0-9]*) n=0 ;; esac
+            if [ "$n" -ge 1 ]; then RID=$id; break; fi
+            echo "候选运行 $id：无未过期的 github-pages 产物，继续往前找"
+          done
           echo "run_id=$RID" >> "$GITHUB_OUTPUT"
-          if [ -z "$RID" ]; then echo "尚无成功的日更运行，本次跳过（不部署空站）"; fi
+          if [ -z "$RID" ]; then echo "::notice::skipped-no-artifact: 无带未过期 github-pages 产物的成功日更运行，本次跳过（不部署空站）"; else echo "基底运行：$RID（github-pages 产物已核查未过期）"; fi
 
       - name: Download base site artifact
         if: steps.base.outputs.run_id != ''
