@@ -412,35 +412,9 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 个股新闻步骤异常（不中断）：{str(e)[:120]}", flush=True)
 
-    # —— GEX 期权墙（app/gex.py）：CBOE 延迟链自算 Call/Put Wall、净 GEX、
-    #    Gamma 翻转点；写回覆盖标的的详情 JSON（rec["gex"]）并产出站点级
-    #    gex.json 总览。整段独立兜底：CBOE 不可达时只记缺失，不拖累日构建。
-    #    口径标注「CBOE 延迟数据 · 模型估算，非实时」随 payload 入库。——
+    # GEX 期权墙步骤在 main() 末尾（ETF 专栏会重写部分 data/<T>.json，
+    # GEX 注入必须是最后一笔写，见末尾步骤）；此处先占位计数。
     gex_ok = 0
-    if not args.skip_gex:
-        try:
-            sys.path.insert(0, os.path.join(ROOT, "tools"))
-            import build_gex as bg
-
-            gex_res = bg.run()
-            for ticker, payload in gex_res["payloads"].items():
-                p = os.path.join(data_dir, f"{ticker}.json")
-                if not os.path.exists(p):
-                    continue
-                with open(p, encoding="utf-8") as f:
-                    rec = json.load(f)
-                rec["gex"] = payload
-                with open(p, "w", encoding="utf-8") as f:
-                    json.dump(rec, f, ensure_ascii=False,
-                              separators=(",", ":"))
-                gex_ok += 1
-            bg.write_gex_json(gex_res, args.out)
-            print(f"[info] GEX 期权墙完成：覆盖 {gex_ok} 只"
-                  f"（候选 {len(gex_res['overview']['covered']) + len(gex_res['overview']['missing'])}，"
-                  f"缺失 {len(gex_res['overview']['missing'])}）", flush=True)
-        except Exception as e:  # noqa: BLE001
-            print(f"[warn] GEX 期权墙步骤异常（不中断）：{str(e)[:150]}",
-                  flush=True)
 
     top_ranked = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:50]]
     trade_date = ""
@@ -617,6 +591,47 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[warn] market.json 构建失败（不影响个股站）：{str(e)[:150]}",
               flush=True)
+
+    # —— GEX 期权墙（app/gex.py）：CBOE 延迟链自算 Call/Put Wall、净 GEX、
+    #    Gamma 翻转点；写回覆盖标的的详情 JSON（rec["gex"]）并产出站点级
+    #    gex.json 总览。必须排在 ETF 专栏之后：ETF 专栏会用 _process_one
+    #    重写其 Top 详情 ETF 的 data/<T>.json（SPY/QQQ/IWM 在内），GEX 注入
+    #    若排在前面会被覆盖（gex-verify 首验实测 SPY/QQQ/IWM 详情丢 gex）。
+    #    整段独立兜底：CBOE 不可达时只记缺失，不拖累日构建。口径标注
+    #    「CBOE 延迟数据 · 模型估算，非实时」随 payload 入库。——
+    if not args.skip_gex:
+        try:
+            sys.path.insert(0, os.path.join(ROOT, "tools"))
+            import build_gex as bg
+
+            gex_res = bg.run()
+            for ticker, payload in gex_res["payloads"].items():
+                p = os.path.join(data_dir, f"{ticker}.json")
+                if not os.path.exists(p):
+                    continue
+                with open(p, encoding="utf-8") as f:
+                    rec = json.load(f)
+                rec["gex"] = payload
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(rec, f, ensure_ascii=False,
+                              separators=(",", ":"))
+                gex_ok += 1
+            bg.write_gex_json(gex_res, args.out)
+            # index.json 已先行写出，回填 stats.gex_stocks
+            ipath = os.path.join(args.out, "index.json")
+            if os.path.exists(ipath):
+                with open(ipath, encoding="utf-8") as f:
+                    idx_doc = json.load(f)
+                idx_doc.setdefault("stats", {})["gex_stocks"] = gex_ok
+                with open(ipath, "w", encoding="utf-8") as f:
+                    json.dump(idx_doc, f, ensure_ascii=False,
+                              separators=(",", ":"))
+            print(f"[info] GEX 期权墙完成：覆盖 {gex_ok} 只"
+                  f"（候选 {len(gex_res['overview']['covered']) + len(gex_res['overview']['missing'])}，"
+                  f"缺失 {len(gex_res['overview']['missing'])}）", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] GEX 期权墙步骤异常（不中断）：{str(e)[:150]}",
+                  flush=True)
 
     print(f"[done] 成功 {len(search_idx)}/{len(codes)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(codes), 1):.2f}s"
