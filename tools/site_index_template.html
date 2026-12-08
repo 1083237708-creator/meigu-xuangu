@@ -1201,6 +1201,19 @@ function renderDetailInner(){
   } else {
     gexBlock = `<div class="box"><h3>期权墙（GEX · Gamma 敞口）</h3><div class="muted">本股未纳入期权墙覆盖（仅 SPY/QQQ/IWM/DIA 与高流动性大票按 CBOE 期权链规模计算）。</div></div>`;
   }
+  // 当日分时（日构建注入的 tf 段：Yahoo 1m 常规时段价格线 + 累计 VWAP 均价线 + 量）
+  let dayTfBlock = "";
+  {
+    const tf = s.tf;
+    if (tf && tf.available && tf.c && tf.c.length >= 2) {
+      dayTfBlock = `<div class="box"><h3>当日分时（${esc(tf.date || "")} · 常规时段 09:30–16:00 ET）</h3>
+        <canvas class="chart" id="daytf"></canvas>
+        <div class="kinfo" id="daytfinfo">按住分时图左右滑动，可查看每分钟价格、均价与成交量。</div>
+        <div class="muted" style="line-height:1.6">蓝线 = 每分钟收盘价 · 紫线 = 均价线（当日累计 VWAP）· 灰虚线 = 昨收 ${tf.prev != null ? fmt(tf.prev) : "—"}；量柱按分钟涨跌着色；时间轴为美东时间（ET）。${esc(tf.note || "")} 数据时间 ${esc(tf.generated_at || "—")}。</div></div>`;
+    } else {
+      dayTfBlock = `<div class="box"><h3>当日分时</h3><div class="muted">${esc((tf && tf.note) || "分时数据缺失（日构建未附分时数据）")}</div></div>`;
+    }
+  }
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.code} · ${s.name_en || ""}</span>
@@ -1244,6 +1257,7 @@ function renderDetailInner(){
         : `<div class="muted" style="margin-top:10px">量价分布直方图（按价格档累计成交量 · <b>日线近似口径</b>${s.chips ? "；股数缺失，按量价分布显示" : ""}；与主图十字线联动：滑动时高亮选中日收盘所在价格档）</div>`}
       <canvas class="chart" id="vpcv" style="height:118px"></canvas>
       <div class="kinfo" id="vpinfo"></div></div>
+    ${dayTfBlock}
     <div class="box"><h3>指标副图（最多 4 个 · 与主图十字线同步）</h3>
       <div id="subChips"></div>
       <div class="muted" id="subHint" style="min-height:15px"></div>
@@ -1274,6 +1288,13 @@ function renderDetailInner(){
     drawKline(cv, s.k);
     updKinfo(s.k.c.length - 1);
     attachCross(cv, syncCross);
+  }
+  const dtf = $("#daytf");
+  if (dtf && s.tf && s.tf.available && s.tf.c && s.tf.c.length >= 2) {
+    dtf._cross = s.tf.c.length - 1;
+    drawDayTf(dtf, s.tf);
+    updDayTfinfo(s.tf.c.length - 1);
+    attachCross(dtf, i => { drawDayTf(dtf, s.tf); updDayTfinfo(i); });
   }
   drawVp(s.k ? s.k.c.length - 1 : null);
   renderSubChips();
@@ -1368,6 +1389,81 @@ function drawTfChart(cv, ser){
     g.fillStyle = "#f0b90b";
     g.fillText(ser.c[ci].toFixed(2), W - padR + 4, Y(ser.c[ci]) + 3);
   }
+}
+/* ---------- 当日分时图（详情 JSON 的 tf 段：价格线 + 累计 VWAP 均价线 + 量） ---------- */
+function drawDayTf(cv, tf){
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const n = tf.c.length, padR = 44, padT = 6, volH = 26, priceH = H - volH - 16;
+  if (!n) { cv._g = null; cv._cross = null; return; }
+  let mx = -1e9, mn = 1e9, vmx = 0;
+  for (let i = 0; i < n; i++){
+    mx = Math.max(mx, tf.c[i], tf.a[i]); mn = Math.min(mn, tf.c[i], tf.a[i]);
+    vmx = Math.max(vmx, tf.v[i]);
+  }
+  if (tf.prev != null){ mx = Math.max(mx, tf.prev); mn = Math.min(mn, tf.prev); }
+  const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
+  const X = i => i / Math.max(n - 1, 1) * (W - padR - 4) + 2;
+  const Y = v => padT + (mx - v) / (mx - mn) * priceH;
+  cv._g = {n, padR, W};
+  g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
+  for (let f = 0; f <= 1; f += .25){
+    const v = mn + (mx - mn) * f, y = Y(v);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillText(v.toFixed(2), W - padR + 4, y + 3);
+  }
+  // 昨收虚线（参考线）
+  if (tf.prev != null){
+    g.strokeStyle = "rgba(160,170,185,.6)"; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, Y(tf.prev)); g.lineTo(W - padR, Y(tf.prev)); g.stroke();
+    g.setLineDash([]);
+  }
+  // 量柱（与前一分钟收盘比较着色；首根对昨收）
+  const slot = (W - padR) / n, bw = Math.max(1, slot * .62);
+  for (let i = 0; i < n; i++){
+    const up = i === 0 ? (tf.prev == null || tf.c[i] >= tf.prev) : tf.c[i] >= tf.c[i - 1];
+    g.fillStyle = up ? "#2ebd85" : "#ef5350";
+    const vh = vmx ? tf.v[i] / vmx * volH : 0;
+    g.fillRect(X(i) - bw / 2, H - 12 - vh, bw, vh);
+  }
+  // 均价线（紫，与「分时分析」盒的 VWAP 线同色）
+  g.beginPath(); g.strokeStyle = "#c586ff"; g.lineWidth = 1.2;
+  for (let i = 0; i < n; i++){
+    i ? g.lineTo(X(i), Y(tf.a[i])) : g.moveTo(X(i), Y(tf.a[i]));
+  }
+  g.stroke();
+  // 价格线（每分钟收盘）
+  g.beginPath(); g.strokeStyle = "#4f8ff7"; g.lineWidth = 1.4;
+  for (let i = 0; i < n; i++){
+    i ? g.lineTo(X(i), Y(tf.c[i])) : g.moveTo(X(i), Y(tf.c[i]));
+  }
+  g.stroke();
+  // 时间轴（美东时间 HH:MM）：首 / 中 / 尾
+  g.fillStyle = "#8b96a5";
+  g.fillText(tf.t[0], 2, H - 1);
+  g.fillText(tf.t[Math.floor((n - 1) / 2)], (W - padR) / 2 - 12, H - 1);
+  g.fillText(tf.t[n - 1], W - padR - 30, H - 1);
+  // 触摸十字线（同花顺式，与主图同套 attachCross 几何）
+  const ci = cv._cross;
+  if (ci != null && ci >= 0 && ci < n){
+    const x = X(ci);
+    g.strokeStyle = "rgba(160,170,185,.85)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 12); g.stroke();
+    g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, Y(tf.c[ci])); g.lineTo(W - padR, Y(tf.c[ci])); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = "#f0b90b";
+    g.fillText(tf.c[ci].toFixed(2), W - padR + 4, Y(tf.c[ci]) + 3);
+  }
+}
+function updDayTfinfo(i){
+  const el = $("#daytfinfo"), tf = curData && curData.tf;
+  if (!el || !tf || !tf.available || i == null || i < 0 || i >= tf.c.length) return;
+  const chg = (tf.prev != null && tf.prev > 0) ? (tf.c[i] / tf.prev - 1) * 100 : null;
+  const cc = chg == null ? "" : (chg >= 0 ? "up" : "down");
+  const chgTxt = chg == null ? "—" : (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%";
+  el.innerHTML = `<b>${tf.t[i]} ET</b> 价 ${fmt(tf.c[i])} <span class="${cc}">${chgTxt}</span> 均价 ${fmt(tf.a[i])} 量 ${barVol(tf.v[i])}`;
 }
 const TF_LABEL = { "1m": "1 分钟", "5m": "5 分钟", "15m": "15 分钟", "30m": "30 分钟", "60m": "60 分钟" };
 const TF_PREF = ["5m", "1m", "15m", "30m", "60m"]; // 空档回退顺序：优先 5m

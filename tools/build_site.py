@@ -7,7 +7,9 @@ VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物�
                             标注、量价分布 POC/VAH/VAL 与斐波位叠加层、RVOL
                             量柱分档 + 综合评分/分项/共振/形态/策略/SMC 结构/
                             关键价位 + FVG 列表 + 量价分布/斐波与背离/枢轴/
-                            AVWAP；评分榜 Top 50 另有 insider 内部人交易汇总、
+                            AVWAP + 当日分时 tf 段（Yahoo 1m 常规时段价格线/
+                            累计 VWAP 均价线/量，详情页分时图）；评分榜
+                            Top 50 另有 insider 内部人交易汇总、
                             short 做空量占比、news 近 30 天 8-K 申报列表）
   site/index.json          搜索索引（代码/中英文名/评分/现价/涨跌幅）+
                             评分榜 Top 50 + 指数条（ETF 代理）数据
@@ -56,6 +58,11 @@ except Exception:  # noqa: BLE001
 
 CHART_DAYS = 130
 SPECIAL_TOP_N = 50  # 特色数据（内部人/做空）只覆盖评分榜前 N 只（不含 ETF）
+
+TF_NOTE_DAY = ("分钟线源：Yahoo v8 chart 1m 原生 OHLCV（常规时段 09:30–16:00 "
+               "美东时间）；均价线 = 当日累计 VWAP（典型价 (H+L+C)/3 × 成交量"
+               "累计，与本站 session_vwap 同口径）；盘前/盘后不在此图（延长"
+               "时段价见盘中页）；腾讯分钟端点对美股只回日线粒度，已实测弃用。")
 
 
 def _r2(x) -> float | None:
@@ -266,6 +273,67 @@ def _news_one(ticker: str):
                         "note": f"新闻数据异常（缺失）：{str(e)[:80]}"}
 
 
+def _day_tf_payload(bars, generated_at: str) -> dict:
+    """当日分时 payload（详情页分时图）：Yahoo 1m bar → 最新交易日常规时段
+    （09:30–16:00 ET）的每分钟收盘价线 + 累计 VWAP 均价线 + 每分钟成交量。
+
+    VWAP 口径与 app/intraday.py::session_vwap 一致：典型价 (H+L+C)/3 × 量
+    累计 ÷ 量累计（Yahoo 分钟 bar 无成交额字段，只能用典型价口径，不冒充
+    真实成交额 VWAP）。均价偏离现价过半视为单位口径异常、回落现价（仿
+    A 股图表轮的 sanity 兜底），绝不画离谱线。数据不足如实标缺失。
+    """
+    from app import intraday as tfm
+
+    if not bars:
+        return {"available": False,
+                "note": "分时数据缺失（Yahoo 分钟线未返回）"}
+    last_day = tfm._et(bars[-1]["ts"]).date()
+    reg = tfm._regular(bars, day=last_day)
+    if len(reg) < 10:
+        return {"available": False,
+                "note": f"分时数据缺失（常规时段分钟线仅 {len(reg)} 根）"}
+    t, c, a, v = [], [], [], []
+    pv = vv = 0.0
+    last_a = None
+    for b in reg:
+        pv += ((b["h"] + b["l"] + b["c"]) / 3) * b["v"]
+        vv += b["v"]
+        ai = pv / vv if vv > 0 else last_a
+        if ai is None:
+            ai = b["c"]
+        if b["c"] > 0 and abs(ai / b["c"] - 1) > 0.5:
+            ai = b["c"]  # 单位口径异常兜底（仿 A 股图表轮）
+        last_a = ai
+        t.append(tfm._et(b["ts"]).strftime("%H:%M"))
+        c.append(round(b["c"], 2))
+        a.append(round(ai, 2))
+        v.append(int(b["v"]))
+    return {"available": True, "date": last_day.isoformat(),
+            "t": t, "c": c, "a": a, "v": v, "prev": None, "n": len(reg),
+            "generated_at": generated_at, "note": TF_NOTE_DAY}
+
+
+def _prev_close_for(data_mod, ticker: str, tf_date: str, rec: dict):
+    """分时图昨收参考线：优先日线序列中 tf_date 的前一交易日收盘（腾讯
+    日线文件缓存口径）；对不上时以详情里的涨跌幅反推，再不行返回 None
+    （前端不画昨收线）。"""
+    try:
+        df = data_mod.get_bars(ticker, count=60)
+        dates = [d.strftime("%Y-%m-%d") for d in df["date"]]
+        if tf_date in dates:
+            i = dates.index(tf_date)
+            if i >= 1:
+                return _r2(df["close"].iloc[i - 1])
+        elif dates and tf_date > dates[-1]:
+            return _r2(df["close"].iloc[-1])
+    except Exception:  # noqa: BLE001
+        pass
+    chg, close = rec.get("chg"), rec.get("close")
+    if chg is not None and close:
+        return _r2(close / (1 + chg / 100))
+    return None
+
+
 def _build_index(data_mod, ticker: str, name: str) -> dict | None:
     df = data_mod.get_bars(ticker, count=60)
     if len(df) < 2:
@@ -435,6 +503,7 @@ def main() -> None:
                   "special_top_n": SPECIAL_TOP_N,
                   "insider_stocks": insider_ok, "short_stocks": short_ok,
                   "news_stocks": news_ok, "gex_stocks": gex_ok,
+                  "tf_stocks": 0,
                   "pool_note": "美股龙头精选池（标普/纳指核心，149 只个股）+ 5 个 ETF 代理，共 154 个标的，非全市场"},
     }
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
@@ -590,6 +659,48 @@ def main() -> None:
               f"{len(macro['items'])} 项可用", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] market.json 构建失败（不影响个股站）：{str(e)[:150]}",
+              flush=True)
+
+    # —— 当日分时（详情页分时图）：Yahoo 1m 常规时段序列 + 累计 VWAP
+    #    均价线，写回每只详情 JSON 的 tf 段。注入顺序约束同 GEX：必须排在
+    #    ETF 专栏之后（ETF 会用 _process_one 重写部分详情 JSON）。整段
+    #    独立兜底：Yahoo 不可达时逐只标缺失，不拖累日构建。——
+    tf_ok = 0
+    try:
+        from app import intraday as tfm
+
+        gen_at = datetime.now(ET).strftime("%Y-%m-%d %H:%M ET")
+        jobs = [(e["c"], "1m", "1d") for e in search_idx]
+        fetched_tf = tfm.fetch_many(jobs, workers=12, deadline_s=600,
+                                    timeout=12)
+        for e in search_idx:
+            t = e["c"]
+            p = os.path.join(data_dir, f"{t}.json")
+            if not os.path.exists(p):
+                continue
+            with open(p, encoding="utf-8") as f:
+                rec = json.load(f)
+            payload = _day_tf_payload(fetched_tf.get((t, "1m")), gen_at)
+            if payload.get("available"):
+                payload["prev"] = _prev_close_for(data_mod, t,
+                                                   payload["date"], rec)
+                tf_ok += 1
+            rec["tf"] = payload
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+        # index.json 已先行写出，回填 stats.tf_stocks（同 GEX 的回填法）
+        ipath = os.path.join(args.out, "index.json")
+        if os.path.exists(ipath):
+            with open(ipath, encoding="utf-8") as f:
+                idx_doc = json.load(f)
+            idx_doc.setdefault("stats", {})["tf_stocks"] = tf_ok
+            with open(ipath, "w", encoding="utf-8") as f:
+                json.dump(idx_doc, f, ensure_ascii=False,
+                          separators=(",", ":"))
+        print(f"[info] 当日分时注入完成：{tf_ok}/{len(search_idx)} 只可用",
+              flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 当日分时步骤异常（不中断）：{str(e)[:150]}",
               flush=True)
 
     # —— GEX 期权墙（app/gex.py）：CBOE 延迟链自算 Call/Put Wall、净 GEX、
