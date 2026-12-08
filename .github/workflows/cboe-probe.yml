@@ -1,0 +1,48 @@
+name: cboe-probe
+
+# 一次性探针：复核 CBOE 延迟期权链端点从 Actions 出口是否可达（GEX 硬门槛）。
+# 推送探针脚本/工作流本身即触发；结果 JSON 由 GITHUB_TOKEN 回提交仓库
+# （回提交走 GITHUB_TOKEN，不会再次触发任何工作流）。结论确认后本文件可删。
+on:
+  push:
+    paths:
+      - "tools/probe_cboe.py"
+      - ".github/workflows/cboe-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Probe CBOE delayed quotes endpoint
+        id: probe
+        continue-on-error: true
+        run: python tools/probe_cboe.py
+
+      - name: Commit probe result
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add probe/cboe_probe_result.json
+          if git diff --cached --quiet; then
+            echo "probe result unchanged, nothing to commit"
+          else
+            git commit -m "cboe-probe: endpoint reachability result from Actions egress"
+            git push
+          fi
+
+      - name: Fail if unreachable
+        if: steps.probe.outcome == 'failure'
+        run: |
+          echo "::error::CBOE delayed quotes endpoint NOT reachable from Actions egress (see probe/cboe_probe_result.json)"
+          exit 1
