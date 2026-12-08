@@ -3,83 +3,83 @@
  "covered": [
   {
    "c": "SPY",
-   "spot": 722.8,
-   "net_gex": -10182210744,
+   "spot": 723.15,
+   "net_gex": -9873537291,
    "call_wall": 775.0,
    "put_wall": 700.0,
-   "flip": 733.56,
+   "flip": 733.8,
    "pc_ratio": 1.39,
    "contracts": 12710
   },
   {
    "c": "QQQ",
-   "spot": 646.55,
-   "net_gex": -4471604222,
+   "spot": 647.21,
+   "net_gex": -4333195397,
    "call_wall": 700.0,
    "put_wall": 600.0,
-   "flip": 661.83,
+   "flip": 662.08,
    "pc_ratio": 1.1,
    "contracts": 12440
   },
   {
    "c": "IWM",
-   "spot": 271.72,
-   "net_gex": -3612653944,
+   "spot": 271.81,
+   "net_gex": -3589596199,
    "call_wall": 300.0,
    "put_wall": 250.0,
-   "flip": 282.75,
+   "flip": 283.5,
    "pc_ratio": 2.24,
    "contracts": 5072
   },
   {
    "c": "META",
-   "spot": 666.7,
-   "net_gex": 1031189733,
+   "spot": 668.51,
+   "net_gex": 1060150093,
    "call_wall": 700.0,
    "put_wall": 500.0,
-   "flip": 587.28,
+   "flip": 588.73,
    "pc_ratio": 0.49,
    "contracts": 5398
   },
   {
    "c": "AAPL",
-   "spot": 348.69,
-   "net_gex": 930420110,
+   "spot": 348.62,
+   "net_gex": 928963186,
    "call_wall": 350.0,
    "put_wall": 300.0,
-   "flip": 335.86,
+   "flip": 336.1,
    "pc_ratio": 0.85,
    "contracts": 2866
   },
   {
    "c": "AMZN",
-   "spot": 256.5,
-   "net_gex": 525249948,
+   "spot": 256.8,
+   "net_gex": 530721741,
    "call_wall": 300.0,
    "put_wall": 200.0,
-   "flip": 240.3,
+   "flip": 240.31,
    "pc_ratio": 0.73,
    "contracts": 2394
   },
   {
-   "c": "MSFT",
-   "spot": 459.63,
-   "net_gex": 225969338,
-   "call_wall": 625.0,
-   "put_wall": 400.0,
-   "flip": 438.91,
-   "pc_ratio": 0.53,
-   "contracts": 4302
-  },
-  {
    "c": "GOOGL",
-   "spot": 290.05,
-   "net_gex": 223942655,
+   "spot": 290.28,
+   "net_gex": 228406003,
    "call_wall": 300.0,
    "put_wall": 250.0,
-   "flip": 276.76,
+   "flip": 276.82,
    "pc_ratio": 0.72,
    "contracts": 3440
+  },
+  {
+   "c": "MSFT",
+   "spot": 458.89,
+   "net_gex": 211660346,
+   "call_wall": 625.0,
+   "put_wall": 400.0,
+   "flip": 439.09,
+   "pc_ratio": 0.53,
+   "contracts": 4302
   },
   {
    "c": "DIA",
@@ -93,21 +93,21 @@
   },
   {
    "c": "NVDA",
-   "spot": 132.34,
-   "net_gex": -174120613,
+   "spot": 132.29,
+   "net_gex": -174747416,
    "call_wall": 200.0,
    "put_wall": 150.0,
-   "flip": 135.31,
+   "flip": 135.28,
    "pc_ratio": 0.92,
    "contracts": 3752
   },
   {
    "c": "PLTR",
-   "spot": 178.43,
-   "net_gex": 114338312,
+   "spot": 178.44,
+   "net_gex": 115801237,
    "call_wall": 200.0,
    "put_wall": 100.0,
-   "flip": 160.78,
+   "flip": 161.02,
    "pc_ratio": 0.87,
    "contracts": 1660
   },
@@ -123,33 +123,23 @@
   },
   {
    "c": "GOOG",
-   "spot": 286.26,
-   "net_gex": 78125808,
+   "spot": 286.59,
+   "net_gex": 79848964,
    "call_wall": 400.0,
    "put_wall": 300.0,
-   "flip": 275.35,
+   "flip": 276.0,
    "pc_ratio": 0.63,
    "contracts": 1964
   },
   {
    "c": "AVGO",
-   "spot": 310.74,
-   "net_gex": -70669344,
+   "spot": 311.4,
+   "net_gex": -67285758,
    "call_wall": 400.0,
    "put_wall": 300.0,
-   "flip": 326.09,
+   "flip": 325.17,
    "pc_ratio": 1.1,
    "contracts": 2688
-  },
-  {
-   "c": "ORCL",
-   "spot": 95.34,
-   "net_gex": -65647609,
-   "call_wall": 150.0,
-   "put_wall": 100.0,
-   "flip": 120.81,
-   "pc_ratio": 1.49,
-   "contracts": 1640
   },
   {
    "c": "HD",
@@ -162,6 +152,16 @@
    "contracts": 1560
   },
   {
+   "c": "ORCL",
+   "spot": 95.5,
+   "net_gex": -65319283,
+   "call_wall": 150.0,
+   "put_wall": 100.0,
+   "flip": null,
+   "pc_ratio": 1.49,
+   "contracts": 1640
+  },
+  {
    "c": "COST",
    "spot": 1095.93,
    "net_gex": 64126544,
@@ -170,16 +170,6 @@
    "flip": 1011.78,
    "pc_ratio": 0.98,
    "contracts": 3410
-  },
-  {
-   "c": "AMD",
-   "spot": 435.3,
-   "net_gex": -62151248,
-   "call_wall": 600.0,
-   "put_wall": 260.0,
-   "flip": 447.37,
-   "pc_ratio": 1.15,
-   "contracts": 5098
   },
   {
    "c": "JPM",
@@ -202,39 +192,49 @@
    "contracts": 1778
   },
   {
+   "c": "AMD",
+   "spot": 436.01,
+   "net_gex": -59327425,
+   "call_wall": 600.0,
+   "put_wall": 260.0,
+   "flip": 447.11,
+   "pc_ratio": 1.15,
+   "contracts": 5098
+  },
+  {
    "c": "MU",
-   "spot": 688.57,
-   "net_gex": 52449912,
+   "spot": 689.32,
+   "net_gex": 54523452,
    "call_wall": 1000.0,
    "put_wall": 600.0,
-   "flip": 670.93,
+   "flip": 670.88,
    "pc_ratio": 0.91,
    "contracts": 7938
   },
   {
    "c": "NFLX",
-   "spot": 58.77,
-   "net_gex": -48461534,
+   "spot": 58.81,
+   "net_gex": -48060957,
    "call_wall": 100.0,
    "put_wall": 60.0,
-   "flip": 61.41,
+   "flip": 61.78,
    "pc_ratio": 0.74,
    "contracts": 1492
   },
   {
    "c": "BAC",
-   "spot": 46.8,
-   "net_gex": -45369728,
+   "spot": 46.78,
+   "net_gex": -44775655,
    "call_wall": 55.0,
    "put_wall": 45.0,
-   "flip": 48.07,
+   "flip": 48.32,
    "pc_ratio": 1.11,
    "contracts": 1022
   },
   {
    "c": "MRVL",
-   "spot": 148.97,
-   "net_gex": -44034788,
+   "spot": 149.0,
+   "net_gex": -43585978,
    "call_wall": 150.0,
    "put_wall": 150.0,
    "flip": null,
@@ -293,8 +293,8 @@
   },
   {
    "c": "ARM",
-   "spot": 155.5,
-   "net_gex": -21751482,
+   "spot": 156.01,
+   "net_gex": -21894394,
    "call_wall": 280.0,
    "put_wall": 200.0,
    "flip": 200.9,
@@ -303,18 +303,18 @@
   },
   {
    "c": "INTC",
-   "spot": 56.48,
-   "net_gex": -15850075,
+   "spot": 56.59,
+   "net_gex": -15343048,
    "call_wall": 80.0,
    "put_wall": 60.0,
-   "flip": 57.07,
+   "flip": 58.36,
    "pc_ratio": 1.07,
-   "contracts": 1164
+   "contracts": 1166
   },
   {
    "c": "UBER",
-   "spot": 62.78,
-   "net_gex": -8733105,
+   "spot": 62.7,
+   "net_gex": -8710862,
    "call_wall": 70.0,
    "put_wall": 60.0,
    "flip": 64.49,
@@ -323,18 +323,28 @@
   },
   {
    "c": "MSTR",
-   "spot": 64.93,
-   "net_gex": -8430589,
+   "spot": 65.05,
+   "net_gex": -8555630,
    "call_wall": 100.0,
    "put_wall": 50.0,
-   "flip": 67.45,
-   "pc_ratio": 1.4,
-   "contracts": 918
+   "flip": 67.46,
+   "pc_ratio": 1.38,
+   "contracts": 952
+  },
+  {
+   "c": "TSLA",
+   "spot": 362.94,
+   "net_gex": 7162294,
+   "call_wall": 500.0,
+   "put_wall": 300.0,
+   "flip": 360.27,
+   "pc_ratio": 0.86,
+   "contracts": 4348
   },
   {
    "c": "WMT",
-   "spot": 125.47,
-   "net_gex": 6004785,
+   "spot": 125.42,
+   "net_gex": 6000001,
    "call_wall": 130.0,
    "put_wall": 110.0,
    "flip": 125.23,
@@ -343,8 +353,8 @@
   },
   {
    "c": "COIN",
-   "spot": 97.85,
-   "net_gex": -5090416,
+   "spot": 98.28,
+   "net_gex": -5135579,
    "call_wall": 130.0,
    "put_wall": 75.0,
    "flip": 100.9,
@@ -363,23 +373,13 @@
   },
   {
    "c": "SMCI",
-   "spot": 23.11,
-   "net_gex": -4243228,
+   "spot": 23.19,
+   "net_gex": -4272657,
    "call_wall": 40.0,
    "put_wall": 15.0,
    "flip": 24.62,
    "pc_ratio": 1.33,
    "contracts": 862
-  },
-  {
-   "c": "TSLA",
-   "spot": 362.17,
-   "net_gex": -2502065,
-   "call_wall": 500.0,
-   "put_wall": 300.0,
-   "flip": 359.19,
-   "pc_ratio": 0.86,
-   "contracts": 4346
   },
   {
    "c": "QCOM",
@@ -393,13 +393,16 @@
   }
  ],
  "missing": [],
- "spy_by_strike_rows": 15,
+ "spy_by_strike_rows": 14,
  "spy_flip_note": "",
  "detail_json_with_gex": [
   "AAPL",
   "DIA",
+  "IWM",
   "MSFT",
-  "NVDA"
+  "NVDA",
+  "QQQ",
+  "SPY"
  ],
  "index_stats_gex_stocks": 7
 }
