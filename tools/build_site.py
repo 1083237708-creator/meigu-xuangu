@@ -16,6 +16,9 @@ VIXY 五个 ETF 代理，共 154 个标的），非全市场，页面与产物�
                             追加累积）/ 宏观条（FRED 优先、发布机构官方源
                             兜底）；另有个股 K 线内嵌 sub 指标副图序列
                             （app/subseries.py，与引擎同参同源）
+  site/gex.json            GEX 期权墙总览（app/gex.py：CBOE 延迟链自算
+                            Call/Put Wall、净 GEX、Gamma 翻转点；覆盖标的的
+                            明细同时写回各自 data/<TICKER>.json 的 gex 段）
   site/index.html          搜索优先的手机单页站（模板 tools/site_index_template.html）
   site/intraday.json       盘中页的收盘快照（mode=close；盘中由 intraday-snapshot
                             工作流单独刷新，两边部署互不冲掉对方文件）
@@ -278,6 +281,8 @@ def main() -> None:
     ap.add_argument("--out", default=os.path.join(ROOT, "site"))
     ap.add_argument("--limit", type=int, default=0, help="只跑股票池前 N 只（子集验证用）")
     ap.add_argument("--procs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--skip-gex", action="store_true",
+                    help="跳过 GEX 期权墙步骤（子集验证加速用）")
     args = ap.parse_args()
     t0 = time.time()
 
@@ -407,6 +412,36 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 个股新闻步骤异常（不中断）：{str(e)[:120]}", flush=True)
 
+    # —— GEX 期权墙（app/gex.py）：CBOE 延迟链自算 Call/Put Wall、净 GEX、
+    #    Gamma 翻转点；写回覆盖标的的详情 JSON（rec["gex"]）并产出站点级
+    #    gex.json 总览。整段独立兜底：CBOE 不可达时只记缺失，不拖累日构建。
+    #    口径标注「CBOE 延迟数据 · 模型估算，非实时」随 payload 入库。——
+    gex_ok = 0
+    if not args.skip_gex:
+        try:
+            sys.path.insert(0, os.path.join(ROOT, "tools"))
+            import build_gex as bg
+
+            gex_res = bg.run()
+            for ticker, payload in gex_res["payloads"].items():
+                p = os.path.join(data_dir, f"{ticker}.json")
+                if not os.path.exists(p):
+                    continue
+                with open(p, encoding="utf-8") as f:
+                    rec = json.load(f)
+                rec["gex"] = payload
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(rec, f, ensure_ascii=False,
+                              separators=(",", ":"))
+                gex_ok += 1
+            bg.write_gex_json(gex_res, args.out)
+            print(f"[info] GEX 期权墙完成：覆盖 {gex_ok} 只"
+                  f"（候选 {len(gex_res['overview']['covered']) + len(gex_res['overview']['missing'])}，"
+                  f"缺失 {len(gex_res['overview']['missing'])}）", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] GEX 期权墙步骤异常（不中断）：{str(e)[:150]}",
+                  flush=True)
+
     top_ranked = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:50]]
     trade_date = ""
     if search_idx:
@@ -425,7 +460,7 @@ def main() -> None:
                   "per_stock_s": round(elapsed / max(len(codes), 1), 3),
                   "special_top_n": SPECIAL_TOP_N,
                   "insider_stocks": insider_ok, "short_stocks": short_ok,
-                  "news_stocks": news_ok,
+                  "news_stocks": news_ok, "gex_stocks": gex_ok,
                   "pool_note": "美股龙头精选池（标普/纳指核心，149 只个股）+ 5 个 ETF 代理，共 154 个标的，非全市场"},
     }
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
