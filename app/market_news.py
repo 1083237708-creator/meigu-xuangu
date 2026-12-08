@@ -53,9 +53,19 @@ _BULLISH_RULES = [
 ]
 _BULLISH_RES = [(re.compile(p, re.I), note) for p, note in _BULLISH_RULES]
 
+# 重大关键词（宏观/政策/系统性事件）：媒体条目命中即判高重要度
+_MAJOR_RE = re.compile(
+    r"federal\s+reserve|\bfed\b|fomc|powell|rate\s+(cut|hike|decision)|"
+    r"interest\s+rate|\bcpi\b|inflation|payrolls?|jobs\s+report|"
+    r"unemployment|\bgdp\b|recession|tariff|treasury\s+yield|"
+    r"government\s+shutdown|debt\s+ceiling", re.I)
+
 NEWS_NOTE = ("利好标记仅按英文标题关键词判定（超预期/上调指引/获批/回购等），"
              "不代表全文结论；公司消息以 SEC 申报原文为准。"
-             "「公告」= SEC EDGAR 8-K 实时申报流（池内公司）；「媒体」= Nasdaq RSS。")
+             "「公告」= SEC EDGAR 8-K 实时申报流（池内公司）；「媒体」= Nasdaq RSS。"
+             "重要度口径：imp=3 为池内公司 8-K 公告；imp=2 为媒体命中重大"
+             "（联储/利率/CPI/就业/关税等）或利好关键词；其余 imp=1。"
+             "总览页只轮换 imp≥2 的高重要度新闻。")
 
 
 def bullish_tag(title: str) -> tuple[bool, str]:
@@ -94,10 +104,14 @@ def _nasdaq_items(limit: int = 40) -> list[dict]:
                 except Exception:  # noqa: BLE001
                     ts = 0
                 bull, note = bullish_tag(title)
+                major = bool(_MAJOR_RE.search(title))
+                imp = 2 if (bull or major) else 1
                 out.append({"title": title, "url": link, "source": source,
                             "kind": "媒体", "ticker": None, "ts": ts or 0,
                             "time": _fmt_ts(ts), "bullish": bull,
-                            "note": note})
+                            "note": note, "imp": imp,
+                            "imp_tag": ("重大关键词" if major else
+                                        ("利好关键词" if bull else ""))})
                 if len(out) >= limit:
                     break
         except Exception:  # noqa: BLE001
@@ -125,7 +139,8 @@ def market_news(tickers: list[str], limit: int = 30) -> dict:
                             "source": "SEC EDGAR", "kind": "公告",
                             "ticker": e["ticker"], "ts": e["ts"],
                             "time": _fmt_ts(e["ts"]), "bullish": False,
-                            "note": e.get("company", "")})
+                            "note": e.get("company", ""), "imp": 3,
+                            "imp_tag": "池内公司 8-K 公告"})
     except Exception:  # noqa: BLE001
         pass
     media.sort(key=lambda x: -x["ts"])
@@ -133,5 +148,8 @@ def market_news(tickers: list[str], limit: int = 30) -> dict:
     items = media[: max(0, limit - 10)] + filings[:10]
     items.sort(key=lambda x: -x["ts"])
     items = items[:limit]
-    return {"items": items, "note": NEWS_NOTE,
+    # 高重要度子集（总览轮换专用）：imp≥2、按时间倒序，最多 12 条
+    hot = sorted((x for x in media + filings if (x.get("imp") or 1) >= 2),
+                 key=lambda x: -x["ts"])[:12]
+    return {"items": items, "note": NEWS_NOTE, "hot": hot,
             "bullish_count": sum(1 for x in items if x["bullish"])}

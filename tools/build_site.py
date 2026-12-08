@@ -143,6 +143,53 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
     }
 
 
+def _agg_chart(df, period: str, keep: int) -> dict | None:
+    """日线聚合周/月线（日构建侧）：按 ISO 周 / 自然月分组，o=首开、
+    h=最高、l=最低、c=末收、v=量和、d=组内最后交易日；MA5/10/20/60
+    在聚合后收盘序列上滚动计算。数据不足（<8 根）返回 None（前端回退
+    日线并标注）。"""
+    try:
+        import pandas as pd
+
+        d = df.copy()
+        if period == "W":
+            key = d["date"].dt.strftime("%G-%V")
+        else:
+            key = d["date"].dt.strftime("%Y-%m")
+        g = d.groupby(key, sort=True)
+        agg = pd.DataFrame({
+            "d": g["date"].last(), "o": g["open"].first(),
+            "h": g["high"].max(), "l": g["low"].min(),
+            "c": g["close"].last(), "v": g["volume"].sum(),
+        }).tail(keep)
+        if len(agg) < 8:
+            return None
+        out = {"d": [x.strftime("%Y-%m-%d") for x in agg["d"]],
+               "o": [_r2(x) for x in agg["o"]],
+               "h": [_r2(x) for x in agg["h"]],
+               "l": [_r2(x) for x in agg["l"]],
+               "c": [_r2(x) for x in agg["c"]],
+               "v": [int(x) for x in agg["v"]]}
+        for n in (5, 10, 20, 60):
+            ma = agg["c"].rolling(n).mean()
+            out[f"ma{n}"] = [(_r2(x) if x == x else None) for x in ma]
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _build_agg_charts(data_mod, ticker: str):
+    """周/月线 payload（详情页 K 线周期切换）：由 400 日日线聚合。"""
+    try:
+        df = data_mod.get_bars(ticker, count=400)
+        if len(df) < 60:
+            return None, None
+        df = df.reset_index(drop=True)
+        return _agg_chart(df, "W", 90), _agg_chart(df, "M", 36)
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
 def _display_inds(ind_list: list[dict]) -> list[dict]:
     """台面展示过滤：只输出 DISPLAY_ORDER 内的指标（附人话说明 h），
     其余指标只参与评分、不进详情 JSON（计数走 inds_hidden 如实注明）。"""
@@ -226,6 +273,12 @@ def _process_one(ticker: str):
                                      if fvg["nearest_bear"] else None)},
             "k": _build_chart(data_mod, ticker, fvg["zones"]),
         }
+        # K 线周/月周期：由日线在构建侧聚合（前端日/周/月切换用）
+        kw, km = _build_agg_charts(data_mod, ticker)
+        if kw is not None:
+            rec["kw"] = kw
+        if km is not None:
+            rec["km"] = km
         # 筹码峰（换手衰减成本分布，与 A 股 chips.py 同源算法）：股本取
         # 腾讯行情总市值÷现价推算；取不到 → available=False，页面回退量价分布
         try:
@@ -563,11 +616,12 @@ def main() -> None:
                         "flat": sum(1 for r in rows if (r["pct"] or 0) == 0)},
             "surge_up": sum(1 for r in rows if (r["pct"] or 0) >= 5),
             "surge_down": sum(1 for r in rows if (r["pct"] or 0) <= -5),
-            "top_gainers": by_pct[:50], "top_losers": by_pct[-30:][::-1],
+            "top_gainers": by_pct[:20], "top_losers": by_pct[-20:][::-1],
             "top_amount": sorted((r for r in rows if r["amount"]),
                                  key=lambda r: -r["amount"])[:50],
             "top_volume": sorted((r for r in rows if r["volume"]),
                                  key=lambda r: -r["volume"])[:30],
+            "quotes": {x["c"]: [x["p"], x["chg"]] for x in search_idx},
             "quote_note": "派生口径收盘快照（K 线收盘价），盘中快照以 intraday 工作流为准",
         }
         with open(os.path.join(args.out, "intraday.json"), "w",
@@ -604,10 +658,36 @@ def main() -> None:
             amt = (e["p"] * e["vol"] / 1e8) if e.get("vol") else None
             if cap:
                 cap_ok += 1
+            # 换手率（日构建口径）：总股本 = 总市值（亿美元）×1e8 ÷ 现价，
+            # 换手率% = 当日成交量 ÷ 总股本 × 100；市值/量缺失不写字段
+            if cap and e.get("vol") and e.get("p"):
+                shares = cap * 1e8 / e["p"]
+                if shares > 0:
+                    e["to"] = round(e["vol"] / shares * 100, 2)
             hm_rows.append({"c": e["c"], "n": e["n"], "sec": e["sec"],
                             "etf": e["etf"], "chg": e["chg"], "cap": cap,
                             "size": cap if cap else amt,
                             "cap_ok": bool(cap)})
+        # 换手率回写 index.json 的 search 条目（index.json 已先行写出，
+        # 按代码对齐回填 to 字段，口径同盘中快照的 top_turnover）
+        try:
+            ipath0 = os.path.join(args.out, "index.json")
+            if os.path.exists(ipath0):
+                with open(ipath0, encoding="utf-8") as f:
+                    idx0 = json.load(f)
+                to_map = {e["c"]: e["to"] for e in search_idx
+                          if e.get("to") is not None}
+                for e in idx0.get("search", []):
+                    if e.get("c") in to_map:
+                        e["to"] = to_map[e["c"]]
+                with open(ipath0, "w", encoding="utf-8") as f:
+                    json.dump(idx0, f, ensure_ascii=False,
+                              separators=(",", ":"))
+                print(f"[info] 换手率回填 index.json：{len(to_map)} 只",
+                      flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 换手率回填失败（不中断）：{str(e)[:100]}",
+                  flush=True)
         coverage = cap_ok / max(len(hm_rows), 1)
         heatmap = {
             "rows": hm_rows, "cap_coverage": round(coverage, 3),

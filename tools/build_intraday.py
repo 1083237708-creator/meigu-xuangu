@@ -20,18 +20,31 @@
   indices      SPY/QQQ/IWM/DIA/VIXY 现值与涨跌
   breadth      {total, up, down, flat} 池内涨跌家数
   surge_up / surge_down  强势/弱势家数（美股无单日涨跌幅限制，以 ±5% 计）
-  top_gainers  涨幅榜 Top 50 / top_losers 跌幅榜 Top 30
+  top_gainers  涨幅榜 Top 20 / top_losers 跌幅榜 Top 20
   top_amount   成交额榜 Top 50 / top_volume 成交量榜 Top 30
+  top_turnover 换手率榜 Top 20（换手率 = 成交量 ÷ 总股本，总股本由腾讯
+               行情总市值（字段 45，亿美元）÷ 现价推导；无市值/无量不入榜）
+  quotes       全池紧凑报价映射 {代码: [现价, 涨跌幅%]}，供前端把页首
+               指数条 / 总览榜单 / 个股详情顶部现价覆盖为盘中快照价
+  session_boards 按时段组织的榜单 {regular/pre/post/overnight}：regular
+               恒可用（即快照主榜）；pre/post 仅当本班快照正处该时段且
+               Yahoo 延长时段价有覆盖时可用（榜内 p/pct 为延长时段价）；
+               overnight 恒不可用（免费源无覆盖，标缺失说明）
   每条：{c 代码, s 代码, n 名称, p 现价, pct 涨跌幅%, amount 成交额(美元),
-         volume 成交量(股), ext? 延长时段价 {price, pct, label, src}}
+         volume 成交量(股), to 换手率%, ext? 延长时段价
+         {price, pct, label, src}}
 延长时段价：腾讯 73 字段实测无盘前/盘后价字段，故走 Yahoo（app/extended.py，
 仅 GitHub Actions 出口可用，本机不可达时自动缺失）；夜盘免费源无覆盖，
 overnight_price_available 恒 False，严禁用盘后价冒充夜盘价。
 多周期分时（tf / tf_series / tf_boards）：分钟线走 Yahoo v8 chart
 （app/intraday.py，本机实测可用；腾讯分钟端点对美股只回日线粒度已弃用）：
 全池每只算 1m/5m/15m/30m/60m 五档趋势灯（EMA9/21）+ 各档 VWAP 位置 +
-ORB 开盘区间状态 + 5m RSI + 杀戮区 FVG；15m/30m/60m 由 5m 重采样
-（resampled_from=5m）。个股分时序列只带 5 只 ETF + 成交额 Top 30。
+ORB 开盘区间状态 + 5m RSI + 杀戮区 FVG；信号档位口径不变（五档灯），
+图表序列改为 1m/5m/10m/20m 四档（10m/20m 由 5m 重采样，标注
+resampled_from_5m；15m/30m/60m 不再随快照下发序列）。个股分时序列
+只带 5 只 ETF + 成交额 Top 30。tf_boards 除原三榜（共振多头 / ORB
+上破 / 5m 转强）外，另以 tf 存量字段组五榜：共振空头（down_count≥4）、
+VWAP 偏离、5m RSI 极值、杀戮区未回补 FVG、EMA9 上方共振，每榜 Top 10。
 数据护栏：解析到的股票 < MIN_COUNT（默认 80）只 → 报错退出、不写文件。
 用法：python tools/build_intraday.py [--out site] [--min-count 80]
 可被 build_site.py import：build_snapshot() 返回 dict，write_snapshot() 落盘。
@@ -252,6 +265,8 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
         if not bars5:
             continue
         bars1 = fetched.get((t, "1m"))
+        bars10 = tfm.resample(bars5, 10)
+        bars20 = tfm.resample(bars5, 20)
         bars15 = tfm.resample(bars5, 15)
         bars30 = tfm.resample(bars5, 30)
         bars60 = tfm.resample(bars5, 60)
@@ -267,8 +282,8 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
         tf[t] = entry
         if t in series_set:
             ser = {"src": {"1m": "Yahoo原生", "5m": "Yahoo原生",
-                           "15m": "resampled_from_5m", "30m": "resampled_from_5m",
-                           "60m": "resampled_from_5m"}}
+                           "10m": "resampled_from_5m",
+                           "20m": "resampled_from_5m"}}
             if bars1:
                 ser1 = tfm.trim_series(bars1, 390, regular_only=True)
                 if not ser1["c"]:
@@ -279,9 +294,8 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
                 if ser1["c"]:
                     ser["1m"] = ser1
             ser["5m"] = tfm.trim_series(bars5, 200)
-            ser["15m"] = tfm.trim_series(bars15, 160)
-            ser["30m"] = tfm.trim_series(bars30, 110)
-            ser["60m"] = tfm.trim_series(bars60, 100)
+            ser["10m"] = tfm.trim_series(bars10, 200)
+            ser["20m"] = tfm.trim_series(bars20, 160)
             tf_series[t] = ser
 
     def board(pred, limit=10):
@@ -291,15 +305,72 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
                  for t in tf if pred(t)]
         return sorted(items, key=lambda x: -(x["pct"] or 0))[:limit]
 
+    def entry(t, **kw):
+        e = {"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"],
+             "pct": by_t[t]["pct"], "res": tf[t].get("up_count"),
+             "orb": tf[t]["orb"]["status"], "src": by_t[t].get("src")}
+        e.update(kw)
+        return e
+
+    # —— 共振空头版：down_count≥4（存量字段，原只做了多头侧） ——
+    resonance_down = sorted(
+        (entry(t, res=tf[t].get("down_count"))
+         for t in tf if (tf[t].get("down_count") or 0) >= 4),
+        key=lambda x: (-(x["res"] or 0), (x["pct"] or 0)))[:10]
+
+    # —— VWAP 偏离榜：现价相对 5m 档 VWAP（无 5m 时取任一可用档）的
+    #    偏离 %，按 |偏离| 降序；偏离值带符号下发 ——
+    def _vwap_dev(t):
+        cell = None
+        for k in ("5m", "15m", "30m", "60m", "1m"):
+            c = tf[t].get(k)
+            if c and c.get("vwap"):
+                cell = c
+                break
+        if not cell or not by_t[t]["p"]:
+            return None
+        return round((by_t[t]["p"] / cell["vwap"] - 1) * 100, 2)
+
+    vwap_dev = []
+    for t in tf:
+        d = _vwap_dev(t)
+        if d is not None and d != 0:
+            vwap_dev.append(entry(t, dev=d))
+    vwap_dev = sorted(vwap_dev, key=lambda x: -abs(x["dev"]))[:10]
+
+    # —— 5m RSI 极值榜：|RSI-50| 降序（两端极值同榜，值随条目下发） ——
+    rsi_ext = sorted(
+        (entry(t, rsi=tf[t]["rsi5"]) for t in tf
+         if tf[t].get("rsi5") is not None),
+        key=lambda x: -abs(x["rsi"] - 50))[:10]
+
+    # —— 杀戮区未回补 FVG 榜：kz_fvg 非空者入榜 ——
+    fvg_open = sorted(
+        (entry(t, fvg=len(tf[t]["kz_fvg"]),
+               ftime=tf[t]["kz_fvg"][-1]["time"])
+         for t in tf if tf[t].get("kz_fvg")),
+        key=lambda x: (-x["fvg"], -(x["pct"] or 0)))[:10]
+
+    # —— EMA9 位置榜：五档中位于 EMA9 上方的档数 ≥4 ——
+    def _ema9_cnt(t):
+        return sum(1 for k in ("1m", "5m", "15m", "30m", "60m")
+                   if (tf[t].get(k) or {}).get("above_ema9"))
+
+    ema9_pos = sorted(
+        (entry(t, res=_ema9_cnt(t)) for t in tf if _ema9_cnt(t) >= 4),
+        key=lambda x: (-(x["res"] or 0), -(x["pct"] or 0)))[:10]
+
     boards = {
         "orb_up": board(lambda t: tf[t]["orb"]["status"] == "上破"),
         "strong5": board(lambda t: tf[t]["cross5"]),
         "resonance": sorted(
-            ({"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"], "pct": by_t[t]["pct"],
-              "res": tf[t].get("up_count"), "orb": tf[t]["orb"]["status"],
-              "src": by_t[t].get("src")}
-             for t in tf if (tf[t].get("up_count") or 0) >= 4),
+            (entry(t) for t in tf if (tf[t].get("up_count") or 0) >= 4),
             key=lambda x: (-(x["res"] or 0), -(x["pct"] or 0)))[:10],
+        "resonance_down": resonance_down,
+        "vwap_dev": vwap_dev,
+        "rsi_ext": rsi_ext,
+        "fvg_open": fvg_open,
+        "ema9_pos": ema9_pos,
     }
     return tf, tf_series, boards
 
@@ -381,6 +452,14 @@ def build_snapshot() -> dict:
         pct = (price / prev - 1) * 100
         if amt is None and vol is not None:
             amt = price * vol
+        # 换手率：总股本由腾讯行情总市值（字段 45，亿美元）÷ 现价推导，
+        # 换手率% = 成交量 ÷ 总股本 × 100；市值/量任一缺失 → None 不入榜
+        to = None
+        cap = _f(tp[45]) if tp and len(tp) > 45 else None
+        if cap and vol:
+            shares = cap * 1e8 / price
+            if shares > 0:
+                to = round(vol / shares * 100, 2)
         counts[src] += 1
         u = BY_TICKER.get(t) or {}
         rows.append({
@@ -388,6 +467,7 @@ def build_snapshot() -> dict:
             "p": round(price, 2), "pct": round(pct, 2),
             "amount": int(amt) if amt is not None else None,
             "volume": int(vol) if vol is not None else None,
+            "to": to,
             "src": SRC_LABEL[src],
         })
     if len(rows) < MIN_COUNT:
@@ -450,27 +530,74 @@ def build_snapshot() -> dict:
         print(f"[warn] 分时组装异常（缺失）：{str(e)[:100]}", flush=True)
         tf_note = f"分时数据组装失败（缺失）：{str(e)[:80]}"
 
+    top_gainers = by_pct[:20]
+    top_losers = by_pct[-20:][::-1]
+    top_amount = sorted((r for r in rows if r["amount"] is not None),
+                        key=lambda r: -r["amount"])[:50]
+    top_volume = sorted((r for r in rows if r["volume"] is not None),
+                        key=lambda r: -r["volume"])[:30]
+    top_turnover = sorted((r for r in rows if r.get("to") is not None),
+                          key=lambda r: -r["to"])[:20]
+
+    # —— 按时段组织的榜单：regular 恒为快照主榜（常规时段报价口径）；
+    #    pre/post 仅当本班正处该时段且延长时段价有覆盖时可用，榜内
+    #    p/pct 换成延长时段价（成交额/量仍为当日累计口径）；overnight
+    #    免费源无覆盖恒缺失，严禁用盘后价冒充 ——
+    def _ext_board(key: str, label: str) -> dict:
+        if sess["key"] != key:
+            return {"available": False,
+                    "note": f"{label}延长时段价仅在{label}时段的快照中提供"
+                            f"（Yahoo 延长时段源），本班快照时段为"
+                            f"「{sess['name']}」，未覆盖{label}榜"}
+        ext_rows = [r for r in rows if r.get("ext")]
+        if not ext_rows:
+            return {"available": False,
+                    "note": f"{label}时段延长价本班未取到（Yahoo 延长时段源"
+                            f"不可达或无覆盖），{label}榜缺失"}
+        er = [{**r, "p": r["ext"]["price"], "pct": r["ext"]["pct"]}
+              for r in ext_rows if r["ext"].get("pct") is not None]
+        er_pct = sorted(er, key=lambda r: -r["pct"])
+        return {"available": True,
+                "note": f"{label}延长时段价（Yahoo）· 覆盖 {len(er)} 只；"
+                        f"成交额/成交量为当日累计口径",
+                "gainers": er_pct[:20], "losers": er_pct[-20:][::-1],
+                "amount": sorted(er, key=lambda r: -(r["amount"] or 0))[:50],
+                "volume": sorted(er, key=lambda r: -(r["volume"] or 0))[:30]}
+
+    session_boards = {
+        "regular": {"available": True,
+                    "note": "常规时段（09:30–16:00 ET）报价口径",
+                    "gainers": top_gainers, "losers": top_losers,
+                    "amount": top_amount, "volume": top_volume},
+        "pre": _ext_board("pre", "盘前"),
+        "post": _ext_board("post", "盘后"),
+        "overnight": {"available": False,
+                      "note": "夜盘（20:00–04:00 ET）免费源无可靠覆盖，"
+                              "不提供夜盘价（不以盘后价冒充），夜盘榜缺失"},
+    }
+
     snap = {
         "generated_at": datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
         "generated_at_bj": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S 北京"),
         "mode": "live",
         "session": sess,
+        "session_boards": session_boards,
         "news": news,
         "tf": tf,
         "tf_series": tf_series,
         "tf_boards": tf_boards,
         "tf_note": tf_note,
         "indices": indices,
+        "quotes": {r["c"]: [r["p"], r["pct"]] for r in rows},
         "breadth": {"total": len(rows), "up": up, "down": down,
                     "flat": len(rows) - up - down},
         "surge_up": sum(1 for r in rows if r["pct"] >= SURGE_PCT),
         "surge_down": sum(1 for r in rows if r["pct"] <= -SURGE_PCT),
-        "top_gainers": by_pct[:50],
-        "top_losers": by_pct[-30:][::-1],
-        "top_amount": sorted((r for r in rows if r["amount"] is not None),
-                             key=lambda r: -r["amount"])[:50],
-        "top_volume": sorted((r for r in rows if r["volume"] is not None),
-                             key=lambda r: -r["volume"])[:30],
+        "top_gainers": top_gainers,
+        "top_losers": top_losers,
+        "top_amount": top_amount,
+        "top_volume": top_volume,
+        "top_turnover": top_turnover,
         "price_source": price_source,
         "price_counts": counts,
         "quote_note": quote_note,
@@ -502,6 +629,28 @@ def main() -> None:
     snap = build_snapshot()  # 数据不足会抛错 → 非零退出、不写文件
     write_snapshot(snap, path)
     print(f"[done] intraday.json → {path}", flush=True)
+    # 宏观复检：随快照节奏重拉官方宏观序列写 macro.json（前端总览优先
+    # 读它、缺失时回退日构建 market.json 的宏观段）。宏观源为低频官方
+    # 发布（FRED/BLS/纽约联储/财政部），复检只更新「最近复检时间」与
+    # 各序列自身最新一期；整段独立兜底，失败不影响盘中快照本体。
+    try:
+        from app.market import macro_strip
+
+        macro_doc = {
+            "generated_at": datetime.now(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
+            "generated_at_bj": datetime.now(BJ).strftime(
+                "%Y-%m-%d %H:%M:%S 北京"),
+            "macro": macro_strip(),
+        }
+        mpath = os.path.join(args.out, "macro.json")
+        with open(mpath, "w", encoding="utf-8") as f:
+            json.dump(macro_doc, f, ensure_ascii=False, separators=(",", ":"))
+        ok_n = sum(1 for i in macro_doc["macro"]["items"] if i["available"])
+        print(f"[done] macro.json → {mpath}（{ok_n}/"
+              f"{len(macro_doc['macro']['items'])} 项可用）", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 宏观复检失败（不影响盘中快照）：{str(e)[:120]}",
+              flush=True)
     # ETF 专栏：并入同一快照通道（写 <out>/etf.json，随整站 artifact
     # 合并部署）；失败只跳过 ETF，不影响盘中快照本体
     try:
