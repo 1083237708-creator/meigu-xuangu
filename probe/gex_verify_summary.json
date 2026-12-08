@@ -1,0 +1,405 @@
+{
+ "gex_json_exists": true,
+ "covered": [
+  {
+   "c": "SPY",
+   "spot": 722.8,
+   "net_gex": -10182210744,
+   "call_wall": 775.0,
+   "put_wall": 700.0,
+   "flip": 733.56,
+   "pc_ratio": 1.39,
+   "contracts": 12710
+  },
+  {
+   "c": "QQQ",
+   "spot": 646.55,
+   "net_gex": -4471604222,
+   "call_wall": 700.0,
+   "put_wall": 600.0,
+   "flip": 661.83,
+   "pc_ratio": 1.1,
+   "contracts": 12440
+  },
+  {
+   "c": "IWM",
+   "spot": 271.72,
+   "net_gex": -3612653944,
+   "call_wall": 300.0,
+   "put_wall": 250.0,
+   "flip": 282.75,
+   "pc_ratio": 2.24,
+   "contracts": 5072
+  },
+  {
+   "c": "META",
+   "spot": 666.7,
+   "net_gex": 1031189733,
+   "call_wall": 700.0,
+   "put_wall": 500.0,
+   "flip": 587.28,
+   "pc_ratio": 0.49,
+   "contracts": 5398
+  },
+  {
+   "c": "AAPL",
+   "spot": 348.69,
+   "net_gex": 930420110,
+   "call_wall": 350.0,
+   "put_wall": 300.0,
+   "flip": 335.86,
+   "pc_ratio": 0.85,
+   "contracts": 2866
+  },
+  {
+   "c": "AMZN",
+   "spot": 256.5,
+   "net_gex": 525249948,
+   "call_wall": 300.0,
+   "put_wall": 200.0,
+   "flip": 240.3,
+   "pc_ratio": 0.73,
+   "contracts": 2394
+  },
+  {
+   "c": "MSFT",
+   "spot": 459.63,
+   "net_gex": 225969338,
+   "call_wall": 625.0,
+   "put_wall": 400.0,
+   "flip": 438.91,
+   "pc_ratio": 0.53,
+   "contracts": 4302
+  },
+  {
+   "c": "GOOGL",
+   "spot": 290.05,
+   "net_gex": 223942655,
+   "call_wall": 300.0,
+   "put_wall": 250.0,
+   "flip": 276.76,
+   "pc_ratio": 0.72,
+   "contracts": 3440
+  },
+  {
+   "c": "DIA",
+   "spot": 494.01,
+   "net_gex": -179682269,
+   "call_wall": 520.0,
+   "put_wall": 450.0,
+   "flip": 517.75,
+   "pc_ratio": 1.46,
+   "contracts": 3578
+  },
+  {
+   "c": "NVDA",
+   "spot": 132.34,
+   "net_gex": -174120613,
+   "call_wall": 200.0,
+   "put_wall": 150.0,
+   "flip": 135.31,
+   "pc_ratio": 0.92,
+   "contracts": 3752
+  },
+  {
+   "c": "PLTR",
+   "spot": 178.43,
+   "net_gex": 114338312,
+   "call_wall": 200.0,
+   "put_wall": 100.0,
+   "flip": 160.78,
+   "pc_ratio": 0.87,
+   "contracts": 1660
+  },
+  {
+   "c": "LLY",
+   "spot": 1379.07,
+   "net_gex": 79937878,
+   "call_wall": 1500.0,
+   "put_wall": 1000.0,
+   "flip": 1276.04,
+   "pc_ratio": 1.03,
+   "contracts": 3376
+  },
+  {
+   "c": "GOOG",
+   "spot": 286.26,
+   "net_gex": 78125808,
+   "call_wall": 400.0,
+   "put_wall": 300.0,
+   "flip": 275.35,
+   "pc_ratio": 0.63,
+   "contracts": 1964
+  },
+  {
+   "c": "AVGO",
+   "spot": 310.74,
+   "net_gex": -70669344,
+   "call_wall": 400.0,
+   "put_wall": 300.0,
+   "flip": 326.09,
+   "pc_ratio": 1.1,
+   "contracts": 2688
+  },
+  {
+   "c": "ORCL",
+   "spot": 95.34,
+   "net_gex": -65647609,
+   "call_wall": 150.0,
+   "put_wall": 100.0,
+   "flip": 120.81,
+   "pc_ratio": 1.49,
+   "contracts": 1640
+  },
+  {
+   "c": "HD",
+   "spot": 354.94,
+   "net_gex": 65324207,
+   "call_wall": 350.0,
+   "put_wall": 300.0,
+   "flip": 334.19,
+   "pc_ratio": 0.82,
+   "contracts": 1560
+  },
+  {
+   "c": "COST",
+   "spot": 1095.93,
+   "net_gex": 64126544,
+   "call_wall": 1200.0,
+   "put_wall": 1000.0,
+   "flip": 1011.78,
+   "pc_ratio": 0.98,
+   "contracts": 3410
+  },
+  {
+   "c": "AMD",
+   "spot": 435.3,
+   "net_gex": -62151248,
+   "call_wall": 600.0,
+   "put_wall": 260.0,
+   "flip": 447.37,
+   "pc_ratio": 1.15,
+   "contracts": 5098
+  },
+  {
+   "c": "JPM",
+   "spot": 316.0,
+   "net_gex": -61799860,
+   "call_wall": 360.0,
+   "put_wall": 290.0,
+   "flip": 330.32,
+   "pc_ratio": 1.23,
+   "contracts": 1396
+  },
+  {
+   "c": "V",
+   "spot": 410.81,
+   "net_gex": 61450609,
+   "call_wall": 400.0,
+   "put_wall": 360.0,
+   "flip": 376.56,
+   "pc_ratio": 0.98,
+   "contracts": 1778
+  },
+  {
+   "c": "MU",
+   "spot": 688.57,
+   "net_gex": 52449912,
+   "call_wall": 1000.0,
+   "put_wall": 600.0,
+   "flip": 670.93,
+   "pc_ratio": 0.91,
+   "contracts": 7938
+  },
+  {
+   "c": "NFLX",
+   "spot": 58.77,
+   "net_gex": -48461534,
+   "call_wall": 100.0,
+   "put_wall": 60.0,
+   "flip": 61.41,
+   "pc_ratio": 0.74,
+   "contracts": 1492
+  },
+  {
+   "c": "BAC",
+   "spot": 46.8,
+   "net_gex": -45369728,
+   "call_wall": 55.0,
+   "put_wall": 45.0,
+   "flip": 48.07,
+   "pc_ratio": 1.11,
+   "contracts": 1022
+  },
+  {
+   "c": "MRVL",
+   "spot": 148.97,
+   "net_gex": -44034788,
+   "call_wall": 150.0,
+   "put_wall": 150.0,
+   "flip": null,
+   "pc_ratio": 1.54,
+   "contracts": 1510
+  },
+  {
+   "c": "CRM",
+   "spot": 180.0,
+   "net_gex": -40754447,
+   "call_wall": 300.0,
+   "put_wall": 200.0,
+   "flip": 198.42,
+   "pc_ratio": 1.16,
+   "contracts": 1362
+  },
+  {
+   "c": "PYPL",
+   "spot": 59.12,
+   "net_gex": 35975277,
+   "call_wall": 70.0,
+   "put_wall": 50.0,
+   "flip": 49.0,
+   "pc_ratio": 0.36,
+   "contracts": 838
+  },
+  {
+   "c": "XOM",
+   "spot": 158.15,
+   "net_gex": 28706520,
+   "call_wall": 190.0,
+   "put_wall": 145.0,
+   "flip": 154.64,
+   "pc_ratio": 0.7,
+   "contracts": 962
+  },
+  {
+   "c": "CVX",
+   "spot": 206.56,
+   "net_gex": 28024181,
+   "call_wall": 230.0,
+   "put_wall": 185.0,
+   "flip": 198.5,
+   "pc_ratio": 0.81,
+   "contracts": 972
+  },
+  {
+   "c": "MA",
+   "spot": 636.96,
+   "net_gex": 25626085,
+   "call_wall": 700.0,
+   "put_wall": 600.0,
+   "flip": 599.65,
+   "pc_ratio": 0.98,
+   "contracts": 1970
+  },
+  {
+   "c": "ARM",
+   "spot": 155.5,
+   "net_gex": -21751482,
+   "call_wall": 280.0,
+   "put_wall": 200.0,
+   "flip": 200.9,
+   "pc_ratio": 1.44,
+   "contracts": 1488
+  },
+  {
+   "c": "INTC",
+   "spot": 56.48,
+   "net_gex": -15850075,
+   "call_wall": 80.0,
+   "put_wall": 60.0,
+   "flip": 57.07,
+   "pc_ratio": 1.07,
+   "contracts": 1164
+  },
+  {
+   "c": "UBER",
+   "spot": 62.78,
+   "net_gex": -8733105,
+   "call_wall": 70.0,
+   "put_wall": 60.0,
+   "flip": 64.49,
+   "pc_ratio": 0.87,
+   "contracts": 1020
+  },
+  {
+   "c": "MSTR",
+   "spot": 64.93,
+   "net_gex": -8430589,
+   "call_wall": 100.0,
+   "put_wall": 50.0,
+   "flip": 67.45,
+   "pc_ratio": 1.4,
+   "contracts": 918
+  },
+  {
+   "c": "WMT",
+   "spot": 125.47,
+   "net_gex": 6004785,
+   "call_wall": 130.0,
+   "put_wall": 110.0,
+   "flip": 125.23,
+   "pc_ratio": 1.17,
+   "contracts": 1114
+  },
+  {
+   "c": "COIN",
+   "spot": 97.85,
+   "net_gex": -5090416,
+   "call_wall": 130.0,
+   "put_wall": 75.0,
+   "flip": 100.9,
+   "pc_ratio": 1.48,
+   "contracts": 1372
+  },
+  {
+   "c": "UNH",
+   "spot": 357.75,
+   "net_gex": 5053708,
+   "call_wall": 400.0,
+   "put_wall": 200.0,
+   "flip": 356.08,
+   "pc_ratio": 0.89,
+   "contracts": 1732
+  },
+  {
+   "c": "SMCI",
+   "spot": 23.11,
+   "net_gex": -4243228,
+   "call_wall": 40.0,
+   "put_wall": 15.0,
+   "flip": 24.62,
+   "pc_ratio": 1.33,
+   "contracts": 862
+  },
+  {
+   "c": "TSLA",
+   "spot": 362.17,
+   "net_gex": -2502065,
+   "call_wall": 500.0,
+   "put_wall": 300.0,
+   "flip": 359.19,
+   "pc_ratio": 0.86,
+   "contracts": 4346
+  },
+  {
+   "c": "QCOM",
+   "spot": 170.66,
+   "net_gex": -2461060,
+   "call_wall": 200.0,
+   "put_wall": 160.0,
+   "flip": 170.53,
+   "pc_ratio": 1.07,
+   "contracts": 1240
+  }
+ ],
+ "missing": [],
+ "spy_by_strike_rows": 15,
+ "spy_flip_note": "",
+ "detail_json_with_gex": [
+  "AAPL",
+  "DIA",
+  "MSFT",
+  "NVDA"
+ ],
+ "index_stats_gex_stocks": 7
+}
