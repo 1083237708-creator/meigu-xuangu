@@ -313,25 +313,38 @@ def _day_tf_payload(bars, generated_at: str) -> dict:
             "generated_at": generated_at, "note": TF_NOTE_DAY}
 
 
-def _prev_close_for(data_mod, ticker: str, tf_date: str, rec: dict):
+def _prev_close_for(data_mod, ticker: str, tf_date: str, rec: dict,
+                    ref: float | None = None):
     """分时图昨收参考线：优先日线序列中 tf_date 的前一交易日收盘（腾讯
     日线文件缓存口径）；对不上时以详情里的涨跌幅反推，再不行返回 None
-    （前端不画昨收线）。"""
+    （前端不画昨收线）。
+
+    理智兜底：候选昨收与当日分时价位（ref）偏离 >35% 视为日线序列口径
+    异常（如拆股未复权断层，实测 SMH 腾讯日线昨收 133.62 vs 当日价
+    ~420），弃用——宁可不画昨收线，也不让错误参考线把图量程撑坏。"""
+    def sane(p) -> bool:
+        return p is not None and (not ref or abs(p / ref - 1) <= 0.35)
+
+    prev = None
     try:
         df = data_mod.get_bars(ticker, count=60)
         dates = [d.strftime("%Y-%m-%d") for d in df["date"]]
         if tf_date in dates:
             i = dates.index(tf_date)
             if i >= 1:
-                return _r2(df["close"].iloc[i - 1])
+                prev = _r2(df["close"].iloc[i - 1])
         elif dates and tf_date > dates[-1]:
-            return _r2(df["close"].iloc[-1])
+            prev = _r2(df["close"].iloc[-1])
     except Exception:  # noqa: BLE001
-        pass
-    chg, close = rec.get("chg"), rec.get("close")
-    if chg is not None and close:
-        return _r2(close / (1 + chg / 100))
-    return None
+        prev = None
+    if not sane(prev):
+        prev = None
+        chg, close = rec.get("chg"), rec.get("close")
+        if chg is not None and close:
+            cand = _r2(close / (1 + chg / 100))
+            if sane(cand):
+                prev = cand
+    return prev
 
 
 def _build_index(data_mod, ticker: str, name: str) -> dict | None:
@@ -682,8 +695,9 @@ def main() -> None:
                 rec = json.load(f)
             payload = _day_tf_payload(fetched_tf.get((t, "1m")), gen_at)
             if payload.get("available"):
-                payload["prev"] = _prev_close_for(data_mod, t,
-                                                   payload["date"], rec)
+                payload["prev"] = _prev_close_for(
+                    data_mod, t, payload["date"], rec,
+                    ref=payload["c"][-1] if payload["c"] else None)
                 tf_ok += 1
             rec["tf"] = payload
             with open(p, "w", encoding="utf-8") as f:
