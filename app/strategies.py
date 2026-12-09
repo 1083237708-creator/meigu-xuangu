@@ -1028,9 +1028,9 @@ PORTED_DEFS = [
 def s_chip_condense(df: pd.DataFrame) -> dict:
     name = "筹码集中待发式"
     logic = ("按日线成交量分布估算成本筹码（美股口径：成交量分布按约 23 个交易日半衰期衰减，"
-             "非 Level-2）：获利盘 ≥75% 且 90% 成本区宽度 ≤ 现价 15%，说明筹码高度集中、"
-             "大部分人浮盈，上方抛压结构较轻。")
-    base = {"caliber": "日线模型估算（美股口径）", "desc": "获利盘≥75% 且 90%成本区宽度≤现价15%（成交量分布模型估算）",
+             "非 Level-2）：获利盘 ≥75% 且 90% 成本区集中度 (P95−P5)/(P95+P5) ≤15%（与 A 股"
+             "同名条件同定义），说明筹码高度集中、大部分人浮盈，上方抛压结构较轻。")
+    base = {"caliber": "日线模型估算（美股口径）", "desc": "获利盘≥75% 且 90%成本区集中度≤15%（成交量分布模型估算）",
             "logic": logic, "values": {}}
     n = len(df)
     if n < 130:
@@ -1069,13 +1069,13 @@ def s_chip_condense(df: pd.DataFrame) -> dict:
     cum = np.cumsum(weights)
     p5 = float(centers[min(int(np.searchsorted(cum, 0.05)), bins - 1)])
     p95 = float(centers[min(int(np.searchsorted(cum, 0.95)), bins - 1)])
-    conc = (p95 - p5) / cur if cur > 0 else 1.0
+    conc = (p95 - p5) / (p95 + p5) if (p95 + p5) > 0 else 1.0
     hit = profit >= 75 and conc <= 0.15
-    state = (f"获利盘 {profit:.1f}%（≥75%），90% 成本区 {p5:.2f}~{p95:.2f}，宽度占现价 {conc * 100:.1f}%（≤15%），筹码集中"
+    state = (f"获利盘 {profit:.1f}%（≥75%），90% 成本区 {p5:.2f}~{p95:.2f}，集中度 {conc * 100:.1f}%（≤15%），筹码集中"
              if hit else
-             f"获利盘 {profit:.1f}%（需 ≥75%），90% 成本区宽度占现价 {conc * 100:.1f}%（需 ≤15%），未同时满足")
+             f"获利盘 {profit:.1f}%（需 ≥75%），90% 成本区集中度 {conc * 100:.1f}%（需 ≤15%），未同时满足")
     return {**base, "hit": hit, "state": state,
-            "values": {"获利盘%": round(profit, 1), "成本区宽度%": round(conc * 100, 1)}}
+            "values": {"获利盘%": round(profit, 1), "成本区集中度%": round(conc * 100, 1)}}
 
 
 def s_ported_rows(df: pd.DataFrame) -> list:
