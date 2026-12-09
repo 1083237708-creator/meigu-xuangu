@@ -815,6 +815,34 @@ function doSearch(){
 $("#q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 
 let kLayers = {fvg: true, fib: false, vp: false};
+/* ---------- K 线均线组 MA1/5/10/20/30/60（细线低饱和；MA1=收盘线、
+   MA30 前端由收盘现算，其余用构建侧序列；图例一行带当前值） ---------- */
+const MA_DEFS = [["ma1", "MA1", "#a8a29e"], ["ma5", "MA5", "#f0b90b"], ["ma10", "MA10", "#4f8ff7"],
+  ["ma20", "MA20", "#c586ff"], ["ma30", "MA30", "#7f6fa8"], ["ma60", "MA60", "#ff8a65"]];
+function smaOfK(k, p){
+  const cacheKey = "_ma" + p;
+  if (k[cacheKey]) return k[cacheKey];
+  const c = k.c, out = new Array(c.length).fill(null);
+  let s = 0;
+  for (let i = 0; i < c.length; i++){
+    s += c[i]; if (i >= p) s -= c[i - p];
+    if (i >= p - 1) out[i] = s / p;
+  }
+  k[cacheKey] = out;
+  return out;
+}
+function maValAt(k, key, i){
+  const a = key === "ma1" ? k.c : key === "ma30" ? smaOfK(k, 30) : k[key];
+  return a ? a[i] : null;
+}
+function updMaLegend(i){
+  const el = $("#maLegend"), k = activeK();
+  if (!el || !k || i == null || i < 0 || i >= k.c.length) return;
+  el.innerHTML = MA_DEFS.map(([key, lab, col]) => {
+    const v = maValAt(k, key, i);
+    return `<span style="color:${col}">— ${lab} ${v == null ? "—" : Number(v).toFixed(2)}</span>`;
+  }).join(" ");
+}
 function drawKline(cv, k){
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 240;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
@@ -869,8 +897,8 @@ function drawKline(cv, k){
     g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
     g.fillStyle = col;
   }
-  [["ma5", "#f0b90b"], ["ma10", "#4f8ff7"], ["ma20", "#c586ff"], ["ma60", "#ff8a65"]].forEach(([key, col]) => {
-    const a = k[key]; if (!a) return;
+  [["ma1", "#a8a29e"], ["ma5", "#f0b90b"], ["ma10", "#4f8ff7"], ["ma20", "#c586ff"], ["ma30", "#7f6fa8"], ["ma60", "#ff8a65"]].forEach(([key, col]) => {
+    const a = key === "ma1" ? k.c : key === "ma30" ? smaOfK(k, 30) : k[key]; if (!a) return;
     g.beginPath(); g.strokeStyle = col; g.lineWidth = 1;
     let started = false;
     for (let i = 0; i < n; i++){
@@ -937,9 +965,9 @@ function setChartMode(m){
   });
   const isTF = m === "TF";
   const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? "" : "none"; };
-  show("tfTiers", isTF); show("tfcv", isTF); show("tfinfo", isTF); show("macdSide", isTF);
-  show("kLayers", !isTF); show("kcv", !isTF); show("kinfo", !isTF); show("chipsSide", !isTF); show("subWrap", !isTF);
-  if (isTF) { renderTfNow(); updChartMeta(); return; }
+  show("tfTiers", isTF); show("tfcv", isTF); show("tfinfo", isTF);
+  show("kLayers", !isTF); show("kcv", !isTF); show("kinfo", !isTF); show("maLegend", !isTF); show("sideCol", !isTF); show("chipsSide", !isTF);
+  if (isTF) { renderTfNow(); renderSubBox(); updChartMeta(); return; }
   const note = $("#kpNote"), ak = activeK();
   if (note) {
     if (curKP === "W" && !(curData && curData.kw)) note.textContent = "周线数据缺失（旧构建未聚合），已回退日线";
@@ -965,6 +993,7 @@ function updKinfo(i){
   if (!el || !k || i == null || i < 0 || i >= k.c.length) return;
   el.innerHTML = barInfoHtml(k.d[i], k.o[i], k.h[i], k.l[i], k.c[i],
     i > 0 ? k.c[i - 1] : null, k.v[i]);
+  updMaLegend(i);
 }
 function updTfinfo(i){
   const el = $("#tfinfo"), ser = curSeries && curSeries[curTf];
@@ -1189,11 +1218,25 @@ function drawChipsPeak(i){
   if (info) info.innerHTML = `<b>${date}</b> 价 ${fmt(price)} · 获利盘 ${fmt(profit, 1)}% · 平均成本 ${fmt(avgCost)} · 90% 成本区 ${fmt(zone90[0])}~${fmt(zone90[1])} · ${dist ? `按${curKP === "D" ? "日" : (curKP === "W" ? "周" : "月")}线截至选中日重算` : `构建口径近 ${ch.days} 日`} · 模型估算，非 Level-2`;
 }
 
-/* ---------- 指标副图（最多 4 个，自选开关，localStorage 记忆） ---------- */
-const SUB_DEFS = [["macd", "MACD"], ["rsi", "RSI"], ["kdj", "KDJ"], ["cci", "CCI"],
-  ["boll", "BOLL"], ["atr", "ATR"], ["obv", "OBV"], ["mfi", "MFI"],
-  ["wr", "威廉%R"], ["roc", "ROC"], ["st", "Supertrend"]];
+/* ---------- 指标副图（最多 4 个，自选开关，localStorage 记忆）
+   2026-12-10 扩容至 25 项（与工作台副图库对齐）：常用组默认展开，
+   冷门 6 项（换手率/BBI/DMA/TRIX/CR/VR）收进「更多指标」默认折叠。
+   K 线模式用构建侧日线序列（curData.k.sub）；分时模式由当前分钟
+   序列前端现算（computeSubsJS），右侧不放任何副图面板。 ---------- */
+const SUB_DEFS = [["vol", "成交量"], ["macd", "MACD"], ["kdj", "KDJ"], ["rsi", "RSI"],
+  ["boll", "BOLL"], ["sar", "SAR"], ["dmi", "DMI"], ["cci", "CCI"],
+  ["wr", "威廉%R"], ["bias", "BIAS"], ["obv", "OBV"], ["atr", "ATR"],
+  ["roc", "ROC"], ["mtm", "MTM"], ["expma", "EXPMA"], ["mfi", "MFI"],
+  ["cmf", "CMF 蔡金资金流"], ["st", "Supertrend"], ["slowstoch", "慢速随机"],
+  ["turnover", "换手率"], ["bbi", "BBI"], ["dma", "DMA"], ["trix", "TRIX"],
+  ["cr", "CR"], ["vr", "VR"]];
+const SUB_MORE = new Set(["turnover", "bbi", "dma", "trix", "cr", "vr"]);
 const SUB_MAX = 4;
+let subMoreOpen = false;
+function toggleSubMore(){
+  subMoreOpen = !subMoreOpen;
+  renderSubChips();
+}
 let subSel = (() => {
   try {
     const v = JSON.parse(localStorage.getItem("usq_subs") || "null");
@@ -1209,11 +1252,18 @@ function saveSubSel(){
 }
 function renderSubChips(){
   const el = $("#subChips"); if (!el) return;
-  el.innerHTML = SUB_DEFS.map(([key, lab]) => {
+  const chip = ([key, lab]) => {
     const on = subSel.includes(key);
     return `<span class="pill" data-subchip="${key}" onclick="toggleSub('${key}')"
       style="cursor:pointer;${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}">${lab}${on ? " ✓" : ""}</span>`;
-  }).join("");
+  };
+  const common = SUB_DEFS.filter(d => !SUB_MORE.has(d[0]));
+  const more = SUB_DEFS.filter(d => SUB_MORE.has(d[0]));
+  const moreSel = more.some(d => subSel.includes(d[0]));
+  el.innerHTML = common.map(chip).join("")
+    + `<span class="pill" data-subchip="__more" onclick="toggleSubMore()"
+      style="cursor:pointer;border-style:dashed">更多指标 ${subMoreOpen ? "▾" : "▸"}${moreSel ? " ●" : ""}</span>`
+    + (subMoreOpen ? more.map(chip).join("") : "");
 }
 function toggleSub(key){
   const hint = $("#subHint");
@@ -1233,11 +1283,24 @@ function toggleSub(key){
   renderSubBox();
 }
 function subData(key){
+  if (chartMode === "TF") {
+    const set = tfSubSet();
+    return set ? set[key] : null;
+  }
   const sub = curData && curData.k && curData.k.sub;
   return sub ? sub[key] : null;
 }
+function subCtxK(){
+  if (chartMode === "TF") {
+    const ser = tfCurSer();
+    return ser ? { c: ser.c } : null;
+  }
+  return curData && curData.k;
+}
 function renderSubBox(){
-  const box = $("#subBox"); if (!box || !curData) return;
+  const box = $("#subBox"); if (!box) return;
+  if (chartMode === "TF") { renderTfSubBox(); return; }
+  if (!curData) return;
   const ordered = SUB_DEFS.map(d => d[0]).filter(k => subSel.includes(k));
   box.innerHTML = ordered.map(key => {
     const lab = (SUB_DEFS.find(d => d[0] === key) || [])[1] || key;
@@ -1258,8 +1321,31 @@ function renderSubBox(){
     if (ci != null) updSubInfo(key, ci);
   });
 }
+function renderTfSubBox(){
+  const box = $("#subBox"); if (!box) return;
+  const ser = tfCurSer();
+  const ordered = SUB_DEFS.map(d => d[0]).filter(k => subSel.includes(k));
+  box.innerHTML = ordered.map(key => {
+    const lab = (SUB_DEFS.find(d => d[0] === key) || [])[1] || key;
+    return `<div style="margin-top:8px"><div style="font-size:12px;color:var(--sub)">${lab}</div>
+      <div class="kinfo" id="subinfo-${key}" style="min-height:18px;padding-top:1px"></div>
+      <canvas class="chart" id="subcv-${key}" style="height:64px"></canvas></div>`;
+  }).join("");
+  if (!ser) return;
+  const tfcv = $("#tfcv");
+  const ci = (tfcv && tfcv._cross != null) ? tfcv._cross : ser.c.length - 1;
+  ordered.forEach(key => {
+    const c2 = $("#subcv-" + key);
+    if (c2) {
+      c2._cross = ci;
+      drawSub(c2, key);
+      attachCross(c2, tfCross);
+    }
+    updSubInfo(key, ci);
+  });
+}
 function drawSub(cv, key){
-  const s = curData, k = s && s.k, dat = subData(key);
+  const k = subCtxK(), dat = subData(key);
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 64;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d"); g.scale(dpr, dpr);
@@ -1287,6 +1373,29 @@ function drawSub(cv, key){
   else if (key === "cci") { lines = [{a: dat, col: "#4f8ff7"}]; guides = [100, -100]; }
   else if (key === "roc") { lines = [{a: dat, col: "#4f8ff7"}]; }
   else if (key === "atr") { lines = [{a: dat, col: "#ff8a65"}]; }
+  else if (key === "vol") { hist = dat; }
+  else if (key === "turnover") { lines = [{a: dat, col: "#4f8ff7"}]; }
+  else if (key === "sar") {
+    lines = [{a: dat, col: "#ff8a65"}, {a: k.c, col: "rgba(230,234,240,.5)"}];
+  } else if (key === "dmi") {
+    lines = [{a: dat.pdi, col: "#f0b90b"}, {a: dat.mdi, col: "#4f8ff7"}, {a: dat.adx, col: "#c586ff"}];
+  } else if (key === "bias") { lines = [{a: dat, col: "#4f8ff7"}]; guides = [0]; }
+  else if (key === "mtm") {
+    lines = [{a: dat.mtm, col: "#f0b90b"}, {a: dat.ma, col: "#4f8ff7"}]; guides = [0];
+  } else if (key === "expma") {
+    lines = [{a: dat.e12, col: "#f0b90b"}, {a: dat.e50, col: "#4f8ff7"}, {a: k.c, col: "rgba(230,234,240,.5)"}];
+  } else if (key === "cmf") { lines = [{a: dat, col: "#2ebd85"}]; fixed = [-1, 1]; guides = [0]; }
+  else if (key === "slowstoch") {
+    lines = [{a: dat.k, col: "#f0b90b"}, {a: dat.d, col: "#4f8ff7"}]; fixed = [0, 100]; guides = [80, 20];
+  } else if (key === "bbi") {
+    lines = [{a: dat, col: "#f0b90b"}, {a: k.c, col: "rgba(230,234,240,.5)"}];
+  } else if (key === "dma") {
+    lines = [{a: dat.ddd, col: "#f0b90b"}, {a: dat.ama, col: "#4f8ff7"}]; guides = [0];
+  } else if (key === "trix") {
+    lines = [{a: dat.trix, col: "#f0b90b"}, {a: dat.ma, col: "#4f8ff7"}]; guides = [0];
+  } else if (key === "cr") {
+    lines = [{a: dat.cr, col: "#f0b90b"}, {a: dat.ma, col: "#4f8ff7"}]; guides = [100];
+  } else if (key === "vr") { lines = [{a: dat, col: "#4f8ff7"}]; guides = [70, 150]; }
   let mn = 1e18, mx = -1e18;
   const eat = a => { if (a) a.forEach(v => { if (v != null) { mn = Math.min(mn, v); mx = Math.max(mx, v); } }); };
   lines.forEach(L => eat(L.a)); eat(hist);
@@ -1346,13 +1455,17 @@ function drawSub(cv, key){
   }
 }
 function updSubInfo(key, i){
-  const el = $("#subinfo-" + key), s = curData, k = s && s.k, dat = subData(key);
+  const el = $("#subinfo-" + key), k = subCtxK(), dat = subData(key);
   if (!el) return;
   if (!k || !dat || i == null || i < 0 || i >= k.c.length) {
-    el.innerHTML = dat ? "" : '<span class="muted">副图数据缺失（旧构建数据无此序列，下次日构建后补齐）</span>';
+    el.innerHTML = dat ? "" : (chartMode === "TF"
+      ? '<span class="muted">副图数据缺失（本档位序列算不出此指标）</span>'
+      : '<span class="muted">副图数据缺失（旧构建数据无此序列，下次日构建后补齐）</span>');
     return;
   }
-  const d = k.d[i], f = (v, dg = 2) => v == null ? "—" : Number(v).toFixed(dg);
+  const ser = chartMode === "TF" ? tfCurSer() : null;
+  const d = ser ? (ser.t[i] || "") : (curData.k.d[i] || "");
+  const f = (v, dg = 2) => v == null ? "—" : Number(v).toFixed(dg);
   let t = "";
   if (key === "macd") t = `DIF ${f(dat.dif[i])} · DEA ${f(dat.dea[i])} · 柱 ${f(dat.hist[i])}`;
   else if (key === "rsi") t = `RSI(14) ${f(dat[i], 1)}`;
@@ -1365,6 +1478,20 @@ function updSubInfo(key, i){
   else if (key === "wr") t = `威廉 %R ${f(dat[i], 1)}`;
   else if (key === "roc") t = `ROC(10) ${f(dat[i])}%`;
   else if (key === "st") t = `趋势线 ${f(dat.line[i])} · ${dat.dir[i] == null ? "—" : (dat.dir[i] >= 0 ? "多头（价在趋势线上方）" : "空头（价在趋势线下方）")}`;
+  else if (key === "vol") t = `成交量 ${dat[i] == null ? "—" : volTxt(dat[i])}`;
+  else if (key === "turnover") t = `换手率 ${f(dat[i])}%（成交量/总股本 · 美股口径）`;
+  else if (key === "sar") t = `SAR ${f(dat[i])} · ${dat[i] == null || k.c[i] == null ? "—" : (k.c[i] >= dat[i] ? "价在 SAR 上方（多头）" : "价在 SAR 下方（空头）")}`;
+  else if (key === "dmi") t = `+DI ${f(dat.pdi[i], 1)} · −DI ${f(dat.mdi[i], 1)} · ADX ${f(dat.adx[i], 1)}`;
+  else if (key === "bias") t = `BIAS(24) ${f(dat[i])}%`;
+  else if (key === "mtm") t = `MTM(10) ${f(dat.mtm[i])} · MTMMA ${f(dat.ma[i])}`;
+  else if (key === "expma") t = `EXPMA12 ${f(dat.e12[i])} · EXPMA50 ${f(dat.e50[i])}`;
+  else if (key === "cmf") t = `CMF(21) ${f(dat[i], 3)}`;
+  else if (key === "slowstoch") t = `慢K ${f(dat.k[i], 1)} · 慢D ${f(dat.d[i], 1)}`;
+  else if (key === "bbi") t = `BBI ${f(dat[i])}`;
+  else if (key === "dma") t = `DDD ${f(dat.ddd[i])} · AMA ${f(dat.ama[i])}`;
+  else if (key === "trix") t = `TRIX ${f(dat.trix[i], 3)} · TRMA ${f(dat.ma[i], 3)}`;
+  else if (key === "cr") t = `CR(26) ${f(dat.cr[i], 1)} · MA10 ${f(dat.ma[i], 1)}`;
+  else if (key === "vr") t = `VR(26) ${f(dat[i], 1)}`;
   el.innerHTML = `<b>${d}</b> ${t}`;
 }
 
@@ -1402,17 +1529,34 @@ function renderDetailInner(){
     <div class="bar"><i style="width:${v}%;background:${col}"></i></div>`;
   const pats = s.pats.length ? s.pats.map(p =>
     `<span class="pill ${p.d > 0 ? "b" : (p.d < 0 ? "s" : "")}">${p.n}（${p.k}）</span>`).join("") : '<span class="muted">无显著形态命中</span>';
-  const stratRows = (s.strat_details && s.strat_details.length) ? s.strat_details.map(d => {
+  const STRAT_PORTED = new Set(["放量突破平台式", "回踩生命线式", "地量见底式", "MACD底背离式",
+    "MACD水下金叉式", "KDJ超卖金叉式", "均线粘合发散式", "量价底背离式", "OBV新高式",
+    "CCI极值反转式", "WR超卖回升式", "BIAS超卖修复式", "神奇九转见底式", "ATR收缩待发式",
+    "RSI超卖回升式", "EXPMA金叉式", "筹码集中待发式"]);
+  const stratRowHtml = d => {
     const isOrb = (d.n || "").indexOf("ORB") >= 0;
     const tag = d.hit === true ? '<span class="pill b">命中</span>'
       : d.hit === false ? '<span class="pill">未触发</span>'
       : `<span class="pill">${d.cal || "—"}口径</span>`;
+    const lgId = "slg-" + Math.random().toString(36).slice(2, 8);
     return `<div style="padding:7px 0;border-bottom:1px dashed var(--line)"${isOrb ? ' id="strat-orb"' : ""}>
-      <div><b>${d.n}</b> ${tag}${isOrb ? ' <span class="muted" id="strat-orb-state"></span>' : ""}</div>
+      <div><b>${d.n}</b> ${tag}${isOrb ? ' <span class="muted" id="strat-orb-state"></span>' : ""}${d.logic ? ` <span class="pill" style="cursor:pointer" onclick="var e=document.getElementById('${lgId}');e.style.display=e.style.display==='none'?'':'none'">i</span>` : ""}</div>
       <div class="muted" style="margin-top:2px">${d.state || ""}</div>
       ${d.vals ? `<div class="muted">${d.vals}</div>` : ""}
-      <div class="muted" style="font-size:11px">${d.desc || ""}</div></div>`;
-  }).join("") : (s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无策略命中</span>');
+      <div class="muted" style="font-size:11px">${d.desc || ""}</div>
+      ${d.logic ? `<div class="muted" id="${lgId}" style="display:none;font-size:11px;margin-top:2px">${d.logic}</div>` : ""}</div>`;
+  };
+  const stratRows = (s.strat_details && s.strat_details.length) ? (() => {
+    const main = s.strat_details.filter(d => !STRAT_PORTED.has(d.n));
+    const more = s.strat_details.filter(d => STRAT_PORTED.has(d.n));
+    let h = main.map(stratRowHtml).join("");
+    if (more.length) {
+      const mid = "smore-" + Math.random().toString(36).slice(2, 8);
+      h += `<div style="padding:7px 0 2px"><span class="pill" style="cursor:pointer;border-style:dashed" onclick="var e=document.getElementById('${mid}');var open=e.style.display!=='none';e.style.display=open?'none':'';this.textContent=open?'更多条件（A股战法/技术条件移植 · ${more.length} 项）▸':'更多条件（A股战法/技术条件移植 · ${more.length} 项）▾'">更多条件（A股战法/技术条件移植 · ${more.length} 项）▸</span></div>`
+        + `<div id="${mid}" style="display:none">${more.map(stratRowHtml).join("")}</div>`;
+    }
+    return h;
+  })() : (s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无策略命中</span>');
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
   const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>${i.h ? `<div class="muted" style="font-size:11px;margin:-2px 0 5px">${i.h}</div>` : ""}`).join("");
@@ -1631,7 +1775,7 @@ function renderDetailInner(){
       <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("结构分", sc.st, "#f0b90b")}</div>
       <div class="muted" style="margin-top:6px">共振投票：${Object.entries(s.res.voters).map(([k, v]) => `${k}${v > 0 ? "↑" : (v < 0 ? "↓" : "→")}`).join(" · ")}</div>
     </div>
-    <div class="box"><h3>图表 · 分时 / K 线（MA5/10/20/60）</h3>
+    <div class="box"><h3>图表 · 分时 / K 线（MA1/5/10/20/30/60）</h3>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
         ${[["TF", "分时"], ["D", "日K"], ["W", "周K"], ["M", "月K"]].map(([k, lab]) =>
           `<span class="pill" data-cmode="${k}" style="cursor:pointer" onclick="setChartMode('${k}')">${lab}</span>`).join("")}
@@ -1654,9 +1798,10 @@ function renderDetailInner(){
           <canvas class="chart" id="kcv"></canvas>
           <canvas class="chart" id="tfcv" style="display:none"></canvas>
           <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
+          <div class="kinfo" id="maLegend" style="display:none"></div>
           <div class="kinfo" id="tfinfo" style="display:none">按住分时图左右滑动，可查看每根 bar 的开 / 高 / 低 / 收与成交量。</div>
         </div>
-        <div style="flex:0 0 34%;min-width:0">
+        <div id="sideCol" style="flex:0 0 34%;min-width:0">
           <div id="chipsSide">
             <div class="muted" style="font-size:11px;margin-bottom:2px">${s.chips && s.chips.available
               ? "<b>筹码峰</b> · 换手衰减成本分布（模型估算，非 Level-2）：红=获利筹码 · 青=套牢筹码 · 金线=选中日价 · 白虚线=平均成本；随 K 线周期与十字线重算"
@@ -1664,16 +1809,11 @@ function renderDetailInner(){
             <canvas class="chart" id="vpcv"></canvas>
             <div class="kinfo" id="vpinfo" style="font-size:11px"></div>
           </div>
-          <div id="macdSide" style="display:none">
-            <div class="muted" style="font-size:11px;margin-bottom:2px">MACD（12/26/9 · 随分时周期联动）</div>
-            <canvas class="chart" id="tfmacd"></canvas>
-            <div class="kinfo" id="tfmacdinfo" style="font-size:11px"></div>
-          </div>
         </div>
       </div>
       <div class="muted" id="chartNote" style="margin-top:4px"></div>
       <div id="subWrap" style="margin-top:10px">
-        <div class="muted" style="margin-bottom:4px"><b>指标副图</b>（K 线下方自选 · 最多 4 个 · 与主图十字线同步；点选切换）</div>
+        <div class="muted" style="margin-bottom:4px"><b>指标副图</b>（主图下方自选 · 最多 4 个 · 与主图十字线同步；点选切换；冷门指标收在「更多指标」里）</div>
         <div id="subChips"></div>
         <div class="muted" id="subHint" style="min-height:15px"></div>
         <div id="subBox"></div>
@@ -1687,7 +1827,7 @@ function renderDetailInner(){
       ${sups}${ress}</div>
     <div class="box"><h3>信号与策略</h3>
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
-      <div class="muted" style="margin:8px 0 2px">策略状态（美股原生策略集 · 逐条最近触发状态）</div>${stratRows}</div>
+      <div class="muted" style="margin:8px 0 2px">策略状态（美股原生策略集＋A股条件移植 · 逐条最近触发状态；移植条件收在「更多条件」里）</div>${stratRows}</div>
     ${smcBlock}
     <div class="box"><h3>分时分析（多周期）</h3><div id="tfbox"><p class="muted">加载盘中分时数据…</p></div></div>
     ${chipsBlock}
@@ -1768,8 +1908,7 @@ function renderTfNow(){
     drawDayTf(cv, tf);
     updDayTfinfo(cv._cross);
     fbSer = { c: tf.c, t: tf.t.map(x => ((tf.date || "").slice(5)) + " " + x) };
-    const mc = $("#tfmacd");
-    if (mc) { mc._cross = cv._cross; drawTfMacd(mc, fbSer); updTfMacdInfo(cv._cross); }
+    if (chartMode === "TF") renderSubBox();
     const note = $("#tfNote");
     if (note) {
       note.style.display = "";
@@ -1792,16 +1931,21 @@ function tfCross(i){
     if (!ser) return;
     drawTfChart(cv, ser);
     updTfinfo(i);
-    const mc = $("#tfmacd");
-    if (mc) { mc._cross = i; drawTfMacd(mc, ser); updTfMacdInfo(i); }
+    syncTfSubs(i);
   } else if (tfState === "fallback") {
     const tf = curData && curData.tf;
     if (!tf) return;
     drawDayTf(cv, tf);
     updDayTfinfo(i);
-    const mc = $("#tfmacd");
-    if (mc && fbSer) { mc._cross = i; drawTfMacd(mc, fbSer); updTfMacdInfo(i); }
+    syncTfSubs(i);
   }
+}
+function syncTfSubs(i){
+  SUB_DEFS.map(d => d[0]).filter(k => subSel.includes(k)).forEach(key => {
+    const c2 = $("#subcv-" + key);
+    if (c2) { c2._cross = i; drawSub(c2, key); }
+    updSubInfo(key, i);
+  });
 }
 function updChartMeta(){
   const el = $("#chartMeta");
@@ -2046,6 +2190,265 @@ function updDayTfinfo(i){
 const TF_LABEL = { "1m": "1 分钟", "3m": "3 分钟", "5m": "5 分钟", "10m": "10 分钟", "20m": "20 分钟" };
 const TF_PREF = ["5m", "1m", "3m", "10m", "20m"]; // 空档回退顺序：优先 5m
 const tfEmpty = ser => !ser || !ser.c || ser.c.length === 0;
+/* ---------- 分时副图（25 项与 K 线同库，由当前分钟序列前端现算；
+   分时图右侧不放任何面板，副图一律在主图下方，最多 4 个） ---------- */
+function tfCurSer(){
+  if (tfState === "live") return (curSeries && curSeries[curTf]) || null;
+  if (tfState === "fallback") return fbSer;
+  return null;
+}
+function tfSubSet(){
+  const ser = tfCurSer();
+  if (!ser || !ser.c || !ser.c.length) return null;
+  if (!ser._subs) ser._subs = computeSubsJS(ser);
+  return ser._subs;
+}
+function computeSubsJS(ser){
+  const c = ser.c, h = ser.h, l = ser.l, v = ser.v, o = ser.o;
+  const n = c.length;
+  const hasH = Array.isArray(h) && Array.isArray(l) && h.length === n && l.length === n;
+  const hasV = Array.isArray(v) && v.length === n;
+  const nil = () => new Array(n).fill(null);
+  const smaA = (a, p) => {
+    const out = nil(); let s = 0;
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) { out[i] = null; continue; }
+      s += a[i]; if (i >= p) s -= (a[i - p] ?? 0);
+      out[i] = i >= p - 1 ? s / p : null;
+    }
+    return out;
+  };
+  const emaA = (a, p) => {
+    const k = 2 / (p + 1), out = nil(); let prev = null;
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) { out[i] = prev; continue; }
+      prev = prev == null ? a[i] : a[i] * k + prev * (1 - k);
+      out[i] = prev;
+    }
+    return out;
+  };
+  const hhll = (p) => {
+    const hh = nil(), ll = nil();
+    for (let i = p - 1; i < n; i++){
+      let a = -Infinity, b = Infinity;
+      for (let j = i - p + 1; j <= i; j++){ a = Math.max(a, h[j]); b = Math.min(b, l[j]); }
+      hh[i] = a; ll[i] = b;
+    }
+    return [hh, ll];
+  };
+  const trArr = () => {
+    const tr = nil();
+    for (let i = 0; i < n; i++){
+      tr[i] = i === 0 ? h[i] - l[i]
+        : Math.max(h[i] - l[i], Math.abs(h[i] - c[i - 1]), Math.abs(l[i] - c[i - 1]));
+    }
+    return tr;
+  };
+  const wilder = (a, p) => {
+    const out = nil(); let s = null;
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) continue;
+      s = s == null ? a[i] : s + (a[i] - s) / p;
+      if (i >= p - 1) out[i] = s;
+    }
+    return out;
+  };
+  const out = {};
+  out.vol = hasV ? v.slice() : null;
+  out.turnover = null; // 分钟序列无换手率字段（与 A 股分时同口径置灰）
+  out.macd = macdOf(c);
+  // RSI(14) Wilder
+  {
+    const rsi = nil(); let g = null, ls = null;
+    for (let i = 1; i < n; i++){
+      const d = c[i] - c[i - 1], gn = Math.max(d, 0), lo = Math.max(-d, 0);
+      g = g == null ? gn : g + (gn - g) / 14;
+      ls = ls == null ? lo : ls + (lo - ls) / 14;
+      if (i >= 14) rsi[i] = ls === 0 ? (g > 0 ? 100 : 50) : 100 - 100 / (1 + g / ls);
+    }
+    out.rsi = rsi;
+  }
+  if (hasH) {
+    const [hh14, ll14] = hhll(14);
+    const rsv = nil();
+    for (let i = 0; i < n; i++)
+      rsv[i] = hh14[i] == null ? null : (hh14[i] > ll14[i] ? (c[i] - ll14[i]) / (hh14[i] - ll14[i]) * 100 : 50);
+    const kk = smaA(rsv, 3), dd = smaA(kk, 3);
+    out.kdj = { k: kk, d: dd, j: kk.map((x, i) => x == null || dd[i] == null ? null : 3 * x - 2 * dd[i]) };
+    const sk = smaA(kk, 3);
+    out.slowstoch = { k: sk, d: smaA(sk, 3) };
+    out.wr = rsv.map(x => x == null ? null : x - 100);
+    // CCI(14)
+    {
+      const tp = c.map((x, i) => (h[i] + l[i] + x) / 3);
+      const ma = smaA(tp, 14), cci = nil();
+      for (let i = 13; i < n; i++){
+        let md = 0;
+        for (let j = i - 13; j <= i; j++) md += Math.abs(tp[j] - ma[i]);
+        md /= 14;
+        cci[i] = md > 0 ? (tp[i] - ma[i]) / (0.015 * md) : 0;
+      }
+      out.cci = cci;
+    }
+    out.atr = wilder(trArr(), 14);
+    // Supertrend(10, 3)
+    {
+      const atr = wilder(trArr(), 10);
+      const line = nil(), dir = nil();
+      let fub = null, flb = null, trend = 1;
+      for (let i = 0; i < n; i++){
+        if (atr[i] == null) continue;
+        const mid = (h[i] + l[i]) / 2;
+        const bub = mid + 3 * atr[i], blb = mid - 3 * atr[i];
+        fub = (fub == null || bub < fub || c[i - 1] > fub) ? bub : fub;
+        flb = (flb == null || blb > flb || c[i - 1] < flb) ? blb : flb;
+        if (i > 0 && line[i - 1] != null) {
+          if (trend === 1 && c[i] < flb) trend = -1;
+          else if (trend === -1 && c[i] > fub) trend = 1;
+        }
+        trend = trend || 1;
+        line[i] = trend === 1 ? flb : fub;
+        dir[i] = trend;
+      }
+      out.st = { line, dir };
+    }
+    // SAR 抛物线（AF 0.02 / 上限 0.2）
+    {
+      const sar = nil();
+      let up = true, af = 0.02, ep = h[0], sv = l[0];
+      for (let i = 1; i < n; i++){
+        sv = sv + af * (ep - sv);
+        if (up) {
+          sv = Math.min(sv, l[i - 1], i > 1 ? l[i - 2] : l[i - 1]);
+          if (l[i] < sv) { up = false; sv = ep; ep = l[i]; af = 0.02; }
+          else if (h[i] > ep) { ep = h[i]; af = Math.min(0.2, af + 0.02); }
+        } else {
+          sv = Math.max(sv, h[i - 1], i > 1 ? h[i - 2] : h[i - 1]);
+          if (h[i] > sv) { up = true; sv = ep; ep = h[i]; af = 0.02; }
+          else if (l[i] < ep) { ep = l[i]; af = Math.min(0.2, af + 0.02); }
+        }
+        sar[i] = sv;
+      }
+      out.sar = sar;
+    }
+    // DMI(14) Wilder
+    {
+      const pdm = nil(), mdm = nil(), tr = trArr();
+      for (let i = 1; i < n; i++){
+        const up = h[i] - h[i - 1], dn = l[i - 1] - l[i];
+        pdm[i] = up > dn && up > 0 ? up : 0;
+        mdm[i] = dn > up && dn > 0 ? dn : 0;
+      }
+      pdm[0] = 0; mdm[0] = 0;
+      const sp = wilder(pdm, 14), sm = wilder(mdm, 14), st2 = wilder(tr, 14);
+      const pdi = nil(), mdi = nil(), dx = nil();
+      for (let i = 0; i < n; i++){
+        if (st2[i] == null || st2[i] === 0) continue;
+        pdi[i] = sp[i] / st2[i] * 100;
+        mdi[i] = sm[i] / st2[i] * 100;
+        const den = pdi[i] + mdi[i];
+        dx[i] = den > 0 ? Math.abs(pdi[i] - mdi[i]) / den * 100 : 0;
+      }
+      out.dmi = { pdi, mdi, adx: wilder(dx, 14) };
+    }
+    // CR(26)
+    {
+      const ym = c.map((x, i) => i === 0 ? null : (h[i - 1] + l[i - 1] + c[i - 1]) / 3);
+      const p1 = nil(), p2 = nil();
+      for (let i = 0; i < n; i++){
+        if (ym[i] == null) { p1[i] = 0; p2[i] = 0; continue; }
+        p1[i] = Math.max(h[i] - ym[i], 0);
+        p2[i] = Math.max(ym[i] - l[i], 0);
+      }
+      const s1 = smaA(p1, 26).map((x, i) => x == null ? null : x * 26);
+      const s2 = smaA(p2, 26).map((x, i) => x == null ? null : x * 26);
+      const cr = s1.map((x, i) => x == null || !s2[i] ? null : x / s2[i] * 100);
+      out.cr = { cr, ma: smaA(cr, 10) };
+    }
+  } else {
+    out.kdj = null; out.slowstoch = null; out.wr = null; out.cci = null;
+    out.atr = null; out.st = null; out.sar = null; out.dmi = null; out.cr = null;
+  }
+  // BOLL(20, 2σ)
+  {
+    const m = smaA(c, 20), u = nil(), dn = nil();
+    for (let i = 19; i < n; i++){
+      let s = 0;
+      for (let j = i - 19; j <= i; j++) s += (c[j] - m[i]) * (c[j] - m[i]);
+      const sd = Math.sqrt(s / 20);
+      u[i] = m[i] + 2 * sd; dn[i] = m[i] - 2 * sd;
+    }
+    out.boll = { u, m, l: dn };
+  }
+  if (hasV) {
+    const obv = nil(); let acc = 0;
+    for (let i = 0; i < n; i++){
+      if (i > 0) acc += c[i] > c[i - 1] ? v[i] : c[i] < c[i - 1] ? -v[i] : 0;
+      obv[i] = acc;
+    }
+    out.obv = obv;
+    // MFI(14)
+    {
+      const tp = c.map((x, i) => hasH ? (h[i] + l[i] + x) / 3 : x);
+      const mfi = nil();
+      for (let i = 14; i < n; i++){
+        let pos = 0, neg = 0;
+        for (let j = i - 13; j <= i; j++){
+          const mf = tp[j] * v[j];
+          if (tp[j] > tp[j - 1]) pos += mf; else if (tp[j] < tp[j - 1]) neg += mf;
+        }
+        mfi[i] = neg === 0 ? 100 : 100 - 100 / (1 + pos / neg);
+      }
+      out.mfi = mfi;
+    }
+    // VR(26)
+    {
+      const vr = nil();
+      for (let i = 25; i < n; i++){
+        let up = 0, dn = 0;
+        for (let j = i - 25; j <= i; j++){
+          if (j === 0) continue;
+          if (c[j] > c[j - 1]) up += v[j];
+          else if (c[j] < c[j - 1]) dn += v[j];
+          else { up += v[j] / 2; dn += v[j] / 2; }
+        }
+        vr[i] = dn > 0 ? up / dn * 100 : null;
+      }
+      out.vr = vr;
+    }
+  } else { out.obv = null; out.mfi = null; out.vr = null; }
+  if (hasH && hasV) {
+    const cmf = nil();
+    for (let i = 20; i < n; i++){
+      let mfvs = 0, vs = 0;
+      for (let j = i - 20; j <= i; j++){
+        const rg = h[j] - l[j];
+        const mfm = rg > 0 ? ((c[j] - l[j]) - (h[j] - c[j])) / rg : 0;
+        mfvs += mfm * v[j]; vs += v[j];
+      }
+      cmf[i] = vs > 0 ? mfvs / vs : null;
+    }
+    out.cmf = cmf;
+  } else out.cmf = null;
+  {
+    const ma24 = smaA(c, 24);
+    out.bias = c.map((x, i) => ma24[i] ? (x - ma24[i]) / ma24[i] * 100 : null);
+    const mtm = c.map((x, i) => i >= 10 ? x - c[i - 10] : null);
+    out.mtm = { mtm, ma: smaA(mtm, 6) };
+    out.expma = { e12: emaA(c, 12), e50: emaA(c, 50) };
+    out.roc = c.map((x, i) => i >= 10 && c[i - 10] ? (x / c[i - 10] - 1) * 100 : null);
+    const ma3 = smaA(c, 3), ma6 = smaA(c, 6), ma12 = smaA(c, 12);
+    out.bbi = c.map((x, i) => ma3[i] == null || ma6[i] == null || ma12[i] == null || ma24[i] == null
+      ? null : (ma3[i] + ma6[i] + ma12[i] + ma24[i]) / 4);
+    const ma10 = smaA(c, 10), ma50 = smaA(c, 50);
+    const ddd = c.map((x, i) => ma10[i] == null || ma50[i] == null ? null : ma10[i] - ma50[i]);
+    out.dma = { ddd, ama: smaA(ddd, 10) };
+    const e1 = emaA(c, 12), e2 = emaA(e1, 12), e3 = emaA(e2, 12);
+    const trix = e3.map((x, i) => i > 0 && e3[i - 1] ? (x / e3[i - 1] - 1) * 100 : null);
+    out.trix = { trix, ma: smaA(trix, 20) };
+  }
+  return out;
+}
 /* ---------- 分时 MACD（12/26/9，由当前分时周期收盘序列现算，随周期联动） ---------- */
 function macdOf(closes){
   if (!closes || closes.length < 2) return null;
@@ -2059,56 +2462,6 @@ function macdOf(closes){
   const dea = ema(dif, 9);
   const hist = dif.map((v, i) => (v - dea[i]) * 2);
   return {dif, dea, hist};
-}
-function drawTfMacd(cv, ser){
-  if (!cv || !ser || !ser.c || !ser.c.length) return;
-  const m = ser._macd || (ser._macd = macdOf(ser.c));
-  if (!m) return;
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
-  if (!W) return;
-  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
-  const g = cv.getContext("2d"); g.scale(dpr, dpr);
-  const n = ser.c.length, padR = 30, padT = 6, plotH = H - 22;
-  let mx = 0, mn = 0;
-  for (let i = 0; i < n; i++){
-    mx = Math.max(mx, m.dif[i], m.dea[i], m.hist[i]);
-    mn = Math.min(mn, m.dif[i], m.dea[i], m.hist[i]);
-  }
-  const rg = (mx - mn) || 1; mx += rg * .08; mn -= rg * .08;
-  const X = i => i / Math.max(n - 1, 1) * (W - padR - 2) + 1;
-  const Y = v => padT + (mx - v) / (mx - mn) * plotH;
-  g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "9px sans-serif";
-  g.beginPath(); g.moveTo(0, Y(0)); g.lineTo(W - padR, Y(0)); g.stroke();
-  g.fillText(mx.toFixed(2), W - padR + 3, padT + 7);
-  g.fillText(mn.toFixed(2), W - padR + 3, padT + plotH);
-  const slot = (W - padR) / n;
-  for (let i = 0; i < n; i++){
-    g.fillStyle = m.hist[i] >= 0 ? "rgba(46,189,133,.75)" : "rgba(239,83,80,.75)";
-    const y1 = Y(Math.max(m.hist[i], 0)), y2 = Y(Math.min(m.hist[i], 0));
-    g.fillRect(X(i) - slot * .3, y1, Math.max(1, slot * .6), Math.max(1, y2 - y1));
-  }
-  [["dif", "#f0b90b"], ["dea", "#4f8ff7"]].forEach(([key, col]) => {
-    g.beginPath(); g.strokeStyle = col; g.lineWidth = 1;
-    for (let i = 0; i < n; i++){
-      i ? g.lineTo(X(i), Y(m[key][i])) : g.moveTo(X(i), Y(m[key][i]));
-    }
-    g.stroke();
-  });
-  const ci = cv._cross;
-  if (ci != null && ci >= 0 && ci < n){
-    g.strokeStyle = "rgba(160,170,185,.85)"; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(X(ci), 0); g.lineTo(X(ci), H - 6); g.stroke();
-  }
-  g.fillStyle = "#8b96a5";
-  g.fillText("DIF 金 · DEA 蓝 · 柱=2×(DIF-DEA)", 1, H - 2);
-}
-function updTfMacdInfo(i){
-  const el = $("#tfmacdinfo"), ser = tfState === "live" ? (curSeries && curSeries[curTf]) : fbSer;
-  if (!el || !ser) return;
-  const m = ser._macd || (ser._macd = macdOf(ser.c));
-  if (!m || i == null || i < 0 || i >= ser.c.length) { el.innerHTML = ""; return; }
-  const f = v => v == null ? "—" : Number(v).toFixed(3);
-  el.innerHTML = `<b>${ser.t[i]}</b> DIF ${f(m.dif[i])} · DEA ${f(m.dea[i])} · 柱 ${f(m.hist[i])}`;
 }
 function setTf(tf){
   // 所选档位序列为空（如 1m 键存在但零 bar）：自动切到第一个非空档位
@@ -2142,8 +2495,7 @@ function setTf(tf){
     drawTfChart(cv, ser);
     const ci = cv._cross != null ? cv._cross : ser.c.length - 1;
     updTfinfo(ci);
-    const mc = $("#tfmacd");
-    if (mc) { mc._cross = ci; drawTfMacd(mc, ser); updTfMacdInfo(ci); }
+    renderSubBox();
   }
 }
 async function loadTfBox(ticker){

@@ -106,7 +106,14 @@ def _build_chart(data_mod, ticker: str, fvg_zones: list[dict]) -> dict | None:
     try:
         from app.subseries import compute_sub_series
 
-        raw = compute_sub_series(df)
+        shares = None
+        try:
+            from app.chips import shares_outstanding
+
+            shares = shares_outstanding(ticker)
+        except Exception:  # noqa: BLE001
+            shares = None
+        raw = compute_sub_series(df, shares=shares)
 
         def sarr(series):
             if series is None:
@@ -245,6 +252,7 @@ def _process_one(ticker: str):
             "strat_details": [
                 {"n": d["name"], "hit": d["hit"], "cal": d.get("caliber", "日线"),
                  "state": d.get("state", ""), "desc": d.get("desc", ""),
+                 "logic": d.get("logic", ""),
                  "vals": " · ".join(f"{k} {v}" for k, v in
                                     (d.get("values") or {}).items()
                                     if v is not None)}

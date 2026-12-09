@@ -33,7 +33,16 @@ def analyze(ticker: str, count: int = 400) -> dict:
     fvg = compute_fvg(df)
     structure = compute_structure(df)
     us_ind = compute_us_indicators(df)
-    strategies = run_strategies(df, us_ind=us_ind, structure=structure)
+    bench = None
+    if ticker != "SPY":
+        try:
+            bench = data_mod.get_bars("SPY", count=count)
+        except Exception:  # noqa: BLE001
+            bench = None
+    else:
+        bench = df
+    strategies = run_strategies(df, us_ind=us_ind, structure=structure,
+                                bench=bench)
     score = composite(patterns, indicators, structure, strategies, df)
     reson = resonance(df, patterns, indicators, structure, strategies, us_ind)
     levels = key_levels(df, structure, us_ind, fvg)
