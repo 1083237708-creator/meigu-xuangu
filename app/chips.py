@@ -160,7 +160,7 @@ def chip_distribution(df: pd.DataFrame, ticker: str, days: int = 250,
             j = int(np.searchsorted(cum, p))
             return float(centers[min(j, bins - 1)])
 
-        return {
+        payload = {
             "available": True,
             "bins": [round(float(x), 2) for x in centers],
             "weights": [round(float(x) * 100, 2) for x in weights],
@@ -172,5 +172,17 @@ def chip_distribution(df: pd.DataFrame, ticker: str, days: int = 250,
             "days": int(len(d)),
             "note": NOTE,
         }
+        # 前端按周期/选中日重算用：总股本 + 同窗口日线（日期/开/高/低/收/量）。
+        # 拿不到日期列时整体跳过，前端自动回退上面的构建侧分布，不假装。
+        try:
+            payload["shares"] = round(float(shares))
+            payload["hist"] = [[str(d["date"].iloc[i])[:10],
+                                round(float(o[i]), 2), round(float(h[i]), 2),
+                                round(float(lw[i]), 2), round(float(c[i]), 2),
+                                int(d["volume"].iloc[i])]
+                               for i in range(len(d))]
+        except Exception:  # noqa: BLE001
+            pass
+        return payload
     except Exception as e:  # noqa: BLE001
         return {"available": False, "note": f"筹码计算异常：{str(e)[:80]}"}

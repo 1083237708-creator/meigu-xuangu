@@ -245,7 +245,8 @@ def _fetch_tf_bars(tickers: list[str]) -> dict:
     return tfm.fetch_many(jobs, workers=12, deadline_s=600, timeout=12)
 
 
-def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
+def _build_tf(rows: list[dict], fetched: dict,
+              extra_rows: list[dict] | None = None) -> tuple[dict, dict, dict]:
     """多周期分时：返回 (tf, tf_series, tf_boards)。单只失败自动缺失。
 
     fetched 为 _fetch_tf_bars 的结果（与 chart 兜底价共用，不重复请求）。
@@ -260,17 +261,17 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
                                           key=lambda r: -r["amount"])[:30]}
     tf: dict = {}
     tf_series: dict = {}
-    for t in tickers:
+
+    def _one(t, price, want_series):
         bars5 = fetched.get((t, "5m"))
         if not bars5:
-            continue
+            return
         bars1 = fetched.get((t, "1m"))
         bars10 = tfm.resample(bars5, 10)
         bars20 = tfm.resample(bars5, 20)
         bars15 = tfm.resample(bars5, 15)
         bars30 = tfm.resample(bars5, 30)
         bars60 = tfm.resample(bars5, 60)
-        price = by_t[t]["p"]
         sig = tfm.tf_signal({"1m": bars1, "5m": bars5, "15m": bars15,
                              "30m": bars30, "60m": bars60}, price)
         closes5 = [b["c"] for b in bars5]
@@ -280,7 +281,7 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
         entry["cross5"] = tfm.cross_up_recent(closes5)
         entry["kz_fvg"] = tfm.minute_fvg(bars5)
         tf[t] = entry
-        if t in series_set:
+        if want_series:
             ser = {"src": {"1m": "Yahoo原生", "5m": "Yahoo原生",
                            "10m": "resampled_from_5m",
                            "20m": "resampled_from_5m"}}
@@ -297,6 +298,9 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
             ser["10m"] = tfm.trim_series(bars10, 200)
             ser["20m"] = tfm.trim_series(bars20, 160)
             tf_series[t] = ser
+
+    for t in tickers:
+        _one(t, by_t[t]["p"], t in series_set)
 
     def board(pred, limit=10):
         items = [{"c": t, "n": by_t[t]["n"], "p": by_t[t]["p"],
@@ -372,10 +376,15 @@ def _build_tf(rows: list[dict], fetched: dict) -> tuple[dict, dict, dict]:
         "fvg_open": fvg_open,
         "ema9_pos": ema9_pos,
     }
+    # 池外标的（ETF 专栏 Top30 详情）：信号与分时序列同口径补算后并入。
+    # 必须排在 boards 全部算完之后——board/entry 与各派生榜都遍历 tf
+    # 且用 by_t 取池内行，提前合并会让池外代码混入榜单并触发 KeyError
+    for r in extra_rows or ():
+        _one(r["c"], r["p"], True)
     return tf, tf_series, boards
 
 
-def build_snapshot() -> dict:
+def build_snapshot(det_rows: list | None = None) -> dict:
     """拉全池行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。
 
     价格源优先级：Yahoo v7 批量 → Yahoo v8 chart 最新 1m bar → 腾讯。
@@ -520,8 +529,40 @@ def build_snapshot() -> dict:
     from app.intraday import TF_NOTE
 
     tf, tf_series, tf_boards, tf_note = {}, {}, {}, TF_NOTE
+    # —— ETF 专栏 Top30 详情的分时覆盖：det 名单由 main 从基础产物的
+    #    etf.json 读入；用腾讯行情组 lite 行（仅供 _build_tf 算信号与
+    #    序列，不进任何池内榜单/行情段），分钟线单独补拉 ——
+    extra_rows: list[dict] = []
+    if det_rows:
+        try:
+            pool_codes = {r["c"] for r in rows}
+            want = [d for d in det_rows if d["c"] not in pool_codes]
+            if want:
+                dq = fetch_quotes([d["c"] for d in want])
+                for d in want:
+                    tp = dq.get(d["c"])
+                    if not tp:
+                        continue
+                    p, prev = _f(tp[3]), _f(tp[4])
+                    if not p or not prev:
+                        continue
+                    extra_rows.append({
+                        "c": d["c"], "n": d.get("n") or d["c"],
+                        "p": round(p, 2),
+                        "pct": round((p / prev - 1) * 100, 2),
+                        "amount": int(_f(tp[37])) if _f(tp[37]) else None,
+                        "volume": int(_f(tp[6])) if _f(tp[6]) else None})
+                if extra_rows:
+                    fetched.update(
+                        _fetch_tf_bars([r["c"] for r in extra_rows]))
+                print(f"[info] ETF det 分时覆盖：{len(extra_rows)}/"
+                      f"{len(want)} 只组装 lite 行", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] ETF det 分时覆盖失败（缺失）：{str(e)[:100]}",
+                  flush=True)
+            extra_rows = []
     try:
-        tf, tf_series, tf_boards = _build_tf(rows, fetched)
+        tf, tf_series, tf_boards = _build_tf(rows, fetched, extra_rows)
         print(f"[info] 分时完成：信号 {len(tf)} 只，序列 {len(tf_series)} 只，"
               f"ORB 上破 {len(tf_boards['orb_up'])} / 5m 转强 "
               f"{len(tf_boards['strong5'])} / 共振 {len(tf_boards['resonance'])}",
@@ -626,7 +667,21 @@ def main() -> None:
     args = ap.parse_args()
     MIN_COUNT = args.min_count
     path = os.path.join(args.out, "intraday.json")
-    snap = build_snapshot()  # 数据不足会抛错 → 非零退出、不写文件
+    # ETF det 名单：读基础产物（日构建站点）里的 etf.json——必须赶在
+    # 本班 build_etf 重写它之前；读不到就跳过 ETF 分时覆盖，不中断快照
+    det_rows: list = []
+    try:
+        epath = os.path.join(args.out, "etf.json")
+        if os.path.exists(epath):
+            with open(epath, encoding="utf-8") as f:
+                edoc = json.load(f)
+            det_rows = [{"c": r["c"],
+                         "n": r.get("cn") or r.get("n") or r["c"]}
+                        for r in edoc.get("rows", []) if r.get("det")]
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] ETF det 名单读取失败（跳过覆盖）：{str(e)[:100]}",
+              flush=True)
+    snap = build_snapshot(det_rows)  # 数据不足会抛错 → 非零退出、不写文件
     write_snapshot(snap, path)
     print(f"[done] intraday.json → {path}", flush=True)
     # 宏观复检：随快照节奏重拉官方宏观序列写 macro.json（前端总览优先

@@ -763,11 +763,29 @@ def main() -> None:
         from app import intraday as tfm
 
         gen_at = datetime.now(ET).strftime("%Y-%m-%d %H:%M ET")
-        jobs = [(e["c"], "1m", "1d") for e in search_idx]
+        tf_targets = [e["c"] for e in search_idx]
+        # ETF 专栏 Top30 详情与个股同等对待：其代码不在精选池 search_idx
+        # 里，从刚写出的 etf.json 取 det 名单一并注入当日分时（否则 ETF
+        # 详情页分时恒缺失——本轮修复点之一）
+        det_tf: list = []
+        try:
+            epath = os.path.join(args.out, "etf.json")
+            if os.path.exists(epath):
+                with open(epath, encoding="utf-8") as f:
+                    edoc = json.load(f)
+                pool_codes = set(tf_targets)
+                det_tf = [r["c"] for r in edoc.get("rows", [])
+                          if r.get("det") and r["c"] not in pool_codes]
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] ETF det 名单读取失败（分时注入跳过 ETF）："
+                  f"{str(e)[:100]}", flush=True)
+        det_tf_set = set(det_tf)
+        tf_targets += det_tf
+        jobs = [(t, "1m", "1d") for t in tf_targets]
         fetched_tf = tfm.fetch_many(jobs, workers=12, deadline_s=600,
                                     timeout=12)
-        for e in search_idx:
-            t = e["c"]
+        det_tf_ok = 0
+        for t in tf_targets:
             p = os.path.join(data_dir, f"{t}.json")
             if not os.path.exists(p):
                 continue
@@ -778,7 +796,10 @@ def main() -> None:
                 payload["prev"] = _prev_close_for(
                     data_mod, t, payload["date"], rec,
                     ref=payload["c"][-1] if payload["c"] else None)
-                tf_ok += 1
+                if t in det_tf_set:
+                    det_tf_ok += 1
+                else:
+                    tf_ok += 1
             rec["tf"] = payload
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
@@ -791,8 +812,8 @@ def main() -> None:
             with open(ipath, "w", encoding="utf-8") as f:
                 json.dump(idx_doc, f, ensure_ascii=False,
                           separators=(",", ":"))
-        print(f"[info] 当日分时注入完成：{tf_ok}/{len(search_idx)} 只可用",
-              flush=True)
+        print(f"[info] 当日分时注入完成：{tf_ok}/{len(search_idx)} 只可用"
+              f"；ETF det {det_tf_ok}/{len(det_tf)} 只可用", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] 当日分时步骤异常（不中断）：{str(e)[:150]}",
               flush=True)

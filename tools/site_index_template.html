@@ -302,6 +302,7 @@ function applyDetailLive(){
   if (!cur || !LIVEQ || !LIVEQ[cur]) return;
   const pEl = $("#dClose"), cEl = $("#dChg"), nEl = $("#dLive");
   if (!pEl || !cEl) return;
+  if (qqMode) return; // 腾讯秒级价正在更新报价头，快照价（约 1 分钟）不覆盖
   const lv = LIVEQ[cur];
   pEl.textContent = fmt(lv[0]);
   pEl.className = cls(lv[1]);
@@ -875,30 +876,41 @@ function activeK(){
   if (curKP === "M") return s.km || s.k;
   return s.k;
 }
-function setKPeriod(k){
-  curKP = k;
-  document.querySelectorAll("[data-kp]").forEach(b => {
-    const on = b.dataset.kp === k;
+let chartMode = "TF", modeTouched = false;
+function setChartMode(m){
+  chartMode = m; modeTouched = true;
+  if (m !== "TF") curKP = m;
+  document.querySelectorAll("[data-cmode]").forEach(b => {
+    const on = b.dataset.cmode === m;
     b.style.borderColor = on ? "var(--gold)" : "";
     b.style.color = on ? "var(--gold)" : "";
     b.style.fontWeight = on ? "700" : "";
   });
-  const note = $("#kpNote");
-  const ak = activeK();
+  const isTF = m === "TF";
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? "" : "none"; };
+  show("tfTiers", isTF); show("tfcv", isTF); show("tfinfo", isTF); show("macdSide", isTF);
+  show("kLayers", !isTF); show("kcv", !isTF); show("kinfo", !isTF); show("chipsSide", !isTF); show("subWrap", !isTF);
+  if (isTF) { renderTfNow(); updChartMeta(); return; }
+  const note = $("#kpNote"), ak = activeK();
   if (note) {
-    if (k === "W" && !(curData && curData.kw)) note.textContent = "周线数据缺失（旧构建未聚合），已回退日线";
-    else if (k === "M" && !(curData && curData.km)) note.textContent = "月线数据缺失（旧构建未聚合），已回退日线";
-    else if (k !== "D") note.textContent = "周/月线由日线聚合；副图与量价分布为日线口径";
+    if (curKP === "W" && !(curData && curData.kw)) note.textContent = "周线数据缺失（旧构建未聚合），已回退日线";
+    else if (curKP === "M" && !(curData && curData.km)) note.textContent = "月线数据缺失（旧构建未聚合），已回退日线";
+    else if (curKP !== "D") note.textContent = "（周/月线由日线聚合；筹码峰按该周期重算，副图为日线口径）";
     else note.textContent = "";
   }
   const cv = $("#kcv");
   if (cv && ak) {
-    cv._cross = ak.c.length - 1;
+    if (cv._cross == null || cv._cross >= ak.c.length) cv._cross = ak.c.length - 1;
     drawKline(cv, ak);
-    updKinfo(ak.c.length - 1);
-    if (k === "D") { drawVp(ak.c.length - 1); renderSubBox(); }
+    updKinfo(cv._cross);
+    drawVp(cv._cross);
+    renderSubBox();
   }
+  const cn = $("#chartNote");
+  if (cn) cn.textContent = "量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。右侧筹码峰为日线换手模型估算，非 Level-2。";
+  updChartMeta();
 }
+function setKPeriod(k){ setChartMode(k); }
 function updKinfo(i){
   const el = $("#kinfo"), k = activeK();
   if (!el || !k || i == null || i < 0 || i >= k.c.length) return;
@@ -945,8 +957,8 @@ function syncCross(i){
   const cv = $("#kcv");
   if (cv) { cv._cross = i; drawKline(cv, ak); }
   updKinfo(i);
-  if (curKP !== "D") return;
   drawVp(i);
+  if (curKP !== "D") return;
   subSel.forEach(key => {
     const c2 = $("#subcv-" + key);
     if (c2) { c2._cross = i; drawSub(c2, key); }
@@ -958,7 +970,7 @@ function syncCross(i){
 function drawVp(i){
   const cvp = $("#vpcv"), info = $("#vpinfo");
   if (!cvp) return;
-  const s = curData, vp = s && s.vp, k = s && s.k;
+  const s = curData, vp = s && s.vp, k = s && activeK();
   if (s && s.chips && s.chips.available) { drawChipsPeak(i); return; }
   if (!vp || !vp.bins || !vp.bins.length) {
     cvp.style.display = "none";
@@ -967,7 +979,7 @@ function drawVp(i){
   }
   const price = (i != null && k && k.c[i] != null) ? k.c[i] : s.close;
   const date = (i != null && k) ? k.d[i] : s.date;
-  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 118;
+  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 240;
   cvp.width = W * dpr; cvp.height = H * dpr; cvp.style.height = H + "px";
   const g = cvp.getContext("2d"); g.scale(dpr, dpr);
   const bins = vp.bins; // [lo, hi, 量占比%] 价格升序
@@ -1001,19 +1013,104 @@ function drawVp(i){
   }
 }
 
+/* ---------- 筹码峰前端重算（与 app/chips.py 同一算法：换手衰减 +
+   区间三角分布注入；bars 为 [日期, 开, 高, 低, 收, 量] 升序） ---------- */
+function chipsCompute(bars, shares){
+  if (!bars || bars.length < 5 || !shares) return null;
+  const BINS = 120;
+  let lo = Infinity, hi = -Infinity;
+  for (const b of bars) { lo = Math.min(lo, b[3]); hi = Math.max(hi, b[2]); }
+  if (!(hi > lo && lo > 0)) return null;
+  const step = (hi - lo) / BINS, centers = [], chips = new Array(BINS).fill(0);
+  for (let j = 0; j < BINS; j++) centers.push(lo + step * (j + 0.5));
+  for (const b of bars) {
+    const tr = Math.min(b[5] / shares, 1);
+    if (tr <= 0) continue;
+    for (let j = 0; j < BINS; j++) chips[j] *= (1 - tr);
+    const o = b[1], h = b[2], l = b[3], c = b[4];
+    if (h <= l) {
+      const j = Math.min(BINS - 1, Math.max(0, Math.floor((c - lo) / step)));
+      chips[j] += tr;
+      continue;
+    }
+    const avg = (o + h + l + c) / 4;
+    let ssum = 0;
+    const w = new Array(BINS);
+    for (let j = 0; j < BINS; j++) {
+      const ct = centers[j];
+      let x = ct <= avg ? (ct - l) / Math.max(avg - l, 1e-9)
+                        : (h - ct) / Math.max(h - avg, 1e-9);
+      w[j] = Math.max(x, 0); ssum += w[j];
+    }
+    if (ssum > 0) for (let j = 0; j < BINS; j++) chips[j] += tr * w[j] / ssum;
+  }
+  let total = 0;
+  for (const x of chips) total += x;
+  if (total <= 0) return null;
+  const weights = chips.map(x => x / total * 100);
+  let avgCost = 0;
+  centers.forEach((ct, j) => { avgCost += weights[j] / 100 * ct; });
+  const cum = [];
+  let acc = 0;
+  for (const x of weights) { acc += x / 100; cum.push(acc); }
+  const pctP = p => {
+    let j = cum.findIndex(x => x >= p);
+    if (j < 0) j = BINS - 1;
+    return centers[j];
+  };
+  return { bins: centers, weights, avg_cost: avgCost,
+           zone90: [pctP(0.05), pctP(0.95)], zone70: [pctP(0.15), pctP(0.85)] };
+}
+function chipsBarsAsOf(i){
+  const ch = curData && curData.chips;
+  if (!ch || !ch.available || !ch.hist || !ch.hist.length || !ch.shares) return null;
+  const ak = activeK();
+  if (!ak || !ak.d) return null;
+  if (i == null || i < 0 || i >= ak.c.length) i = ak.c.length - 1;
+  const sel = ak.d[i];
+  if (!sel) return null;
+  const bars = ch.hist.filter(b => b[0] <= sel);
+  if (bars.length < 5) return null;
+  if (curKP === "D") return bars;
+  const keyOf = curKP === "W"
+    ? (dstr => { const dt = new Date(dstr + "T00:00:00Z");
+                 dt.setUTCDate(dt.getUTCDate() - ((dt.getUTCDay() + 6) % 7));
+                 return dt.toISOString().slice(0, 10); })
+    : (dstr => dstr.slice(0, 7));
+  const groups = new Map();
+  for (const b of bars) {
+    const kk = keyOf(b[0]);
+    let g = groups.get(kk);
+    if (!g) { g = [b[0], b[1], b[2], b[3], b[4], 0]; groups.set(kk, g); }
+    g[0] = b[0];
+    g[2] = Math.max(g[2], b[2]); g[3] = Math.min(g[3], b[3]);
+    g[4] = b[4]; g[5] += b[5];
+  }
+  const agg = [...groups.values()];
+  return agg.length >= 3 ? agg : null;
+}
+
 /* ---------- 筹码峰（换手衰减成本分布 · 日线，与 A 股同源算法） ----------
    股本可得时替代量价分布占据同一画布位：红 = 选中价下方获利筹码，
    青 = 上方套牢筹码；金线 = 选中日价格（十字线联动），白虚线 = 平均成本。 */
 function drawChipsPeak(i){
   const cvp = $("#vpcv"), info = $("#vpinfo");
   if (!cvp) return;
-  const s = curData, ch = s.chips, k = s.k;
+  const s = curData, ch = s.chips, k = activeK();
   const price = (i != null && k && k.c[i] != null) ? k.c[i] : ch.current;
   const date = (i != null && k) ? k.d[i] : s.date;
-  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 170;
+  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 240;
   cvp.width = W * dpr; cvp.height = H * dpr; cvp.style.height = H + "px";
   const g = cvp.getContext("2d"); g.scale(dpr, dpr);
-  const bins = ch.bins, wts = ch.weights, n = bins.length;
+  // 前端重算：payload 带 hist+shares 时，按当前周期（日/周/月）与十字线
+  // 选中日截断重算（与 A 股站同口径）；旧数据文件无 hist 时回退构建分布
+  let dist = null;
+  const cbars = chipsBarsAsOf(i);
+  if (cbars) dist = chipsCompute(cbars, ch.shares);
+  const bins = dist ? dist.bins : ch.bins, wts = dist ? dist.weights : ch.weights;
+  const avgCost = dist ? dist.avg_cost : ch.avg_cost;
+  const zone90 = dist ? dist.zone90 : ch.zone90;
+  const n = bins.length;
   const mx = Math.max(...wts, 0.01);
   const labW = 56, plotW = W - labW - 8;
   const rowH = (H - 4) / n;
@@ -1038,9 +1135,9 @@ function drawChipsPeak(i){
     g.beginPath(); g.moveTo(labW, y); g.lineTo(W - 2, y); g.stroke(); g.setLineDash([]);
     g.fillStyle = col; g.fillText(label, labW + 4, Math.max(9, y - 3));
   };
-  line(ch.avg_cost, "#e6eaf0", [4, 3], "均本 " + fmt(ch.avg_cost));
+  line(avgCost, "#e6eaf0", [4, 3], "均本 " + fmt(avgCost));
   line(price, "#f0b90b", [], (i != null ? "选中 " : "现价 ") + fmt(price));
-  if (info) info.innerHTML = `<b>${date}</b> 价 ${fmt(price)} · 获利盘 ${fmt(profit, 1)}% · 平均成本 ${fmt(ch.avg_cost)} · 90% 成本区 ${fmt(ch.zone90[0])}~${fmt(ch.zone90[1])} · 筹码峰（换手衰减成本分布 · 近 ${ch.days} 日）`;
+  if (info) info.innerHTML = `<b>${date}</b> 价 ${fmt(price)} · 获利盘 ${fmt(profit, 1)}% · 平均成本 ${fmt(avgCost)} · 90% 成本区 ${fmt(zone90[0])}~${fmt(zone90[1])} · ${dist ? `按${curKP === "D" ? "日" : (curKP === "W" ? "周" : "月")}线截至选中日重算` : `构建口径近 ${ch.days} 日`} · 模型估算，非 Level-2`;
 }
 
 /* ---------- 指标副图（最多 4 个，自选开关，localStorage 记忆） ---------- */
@@ -1309,7 +1406,7 @@ function renderDetailInner(){
         <div class="kv"><span class="k">平均成本</span><span class="val">${fmt(ch.avg_cost)}</span></div>
         <div class="kv"><span class="k">90% 成本集中区</span><span class="val">${fmt(ch.zone90[0])} ~ ${fmt(ch.zone90[1])}</span></div>
         <div class="kv"><span class="k">70% 成本集中区</span><span class="val">${fmt(ch.zone70[0])} ~ ${fmt(ch.zone70[1])}</span></div>
-        <div class="muted" style="margin-top:4px;line-height:1.6">红色 = 现价下方获利筹码，青色 = 上方套牢筹码；金线 = 当前价，白虚线 = 平均成本（图在上方 K 线框内）。${esc(ch.note || "")}</div></div>`
+        <div class="muted" style="margin-top:4px;line-height:1.6">红色 = 现价下方获利筹码，青色 = 上方套牢筹码；金线 = 当前价，白虚线 = 平均成本（图在上方图表区、K 线右侧并排）。模型估算，非 Level-2。${esc(ch.note || "")}</div></div>`
       : `<div class="box"><h3>筹码峰 · 换手衰减成本分布</h3><div class="muted">${esc(ch.note || "筹码数据缺失")}，上方图与下方分布按量价分布呈现。</div></div>`;
   }
   // 量价分布（Volume Profile）
@@ -1455,19 +1552,6 @@ function renderDetailInner(){
   } else {
     gexBlock = `<div class="box"><h3>期权墙（GEX · Gamma 敞口）</h3><div class="muted">本股未纳入期权墙覆盖（仅 SPY/QQQ/IWM/DIA 与高流动性大票按 CBOE 期权链规模计算）。</div></div>`;
   }
-  // 当日分时（日构建注入的 tf 段：Yahoo 1m 常规时段价格线 + 累计 VWAP 均价线 + 量）
-  let dayTfBlock = "";
-  {
-    const tf = s.tf;
-    if (tf && tf.available && tf.c && tf.c.length >= 2) {
-      dayTfBlock = `<div class="box"><h3>当日分时（${esc(tf.date || "")} · 常规时段 09:30–16:00 ET）</h3>
-        <canvas class="chart" id="daytf"></canvas>
-        <div class="kinfo" id="daytfinfo">按住分时图左右滑动，可查看每分钟价格、均价与成交量。</div>
-        <div class="muted" style="line-height:1.6">蓝线 = 每分钟收盘价 · 紫线 = 均价线（当日累计 VWAP）· 灰虚线 = 昨收 ${tf.prev != null ? fmt(tf.prev) : "—"}；量柱按分钟涨跌着色；时间轴为美东时间（ET）。${esc(tf.note || "")} 数据时间 ${esc(tf.generated_at || "—")}。</div></div>`;
-    } else {
-      dayTfBlock = `<div class="box"><h3>当日分时</h3><div class="muted">${esc((tf && tf.note) || "分时数据缺失（日构建未附分时数据）")}</div></div>`;
-    }
-  }
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.code} · ${s.name_en || ""}</span>
@@ -1479,10 +1563,10 @@ function renderDetailInner(){
       <span class="lean" style="color:${scoreColor(sc.c)}">${sc.lean}</span></div>
     <div class="muted" id="dLive" style="margin:0 2px 8px"></div>
     <div class="grid">
-      <div class="cell"><div class="k">今开</div><div class="v">${fmt(s.open)}</div></div>
-      <div class="cell"><div class="k">最高</div><div class="v up">${fmt(s.high)}</div></div>
-      <div class="cell"><div class="k">最低</div><div class="v down">${fmt(s.low)}</div></div>
-      <div class="cell"><div class="k">成交量(股)</div><div class="v">${volTxt(s.vol)}</div></div>
+      <div class="cell"><div class="k">今开</div><div class="v" id="dOpen">${fmt(s.open)}</div></div>
+      <div class="cell"><div class="k">最高</div><div class="v up" id="dHigh">${fmt(s.high)}</div></div>
+      <div class="cell"><div class="k">最低</div><div class="v down" id="dLow">${fmt(s.low)}</div></div>
+      <div class="cell"><div class="k">成交量(股)</div><div class="v" id="dVol">${volTxt(s.vol)}</div></div>
       <div class="cell"><div class="k">5日涨幅</div><div class="v ${cls(s.chg5)}">${sgn(s.chg5)}</div></div>
       <div class="cell"><div class="k">20日涨幅</div><div class="v ${cls(s.chg20)}">${sgn(s.chg20)}</div></div>
       <div class="cell"><div class="k">共振</div><div class="v" style="font-size:12px">${s.res.text}</div></div>
@@ -1498,27 +1582,54 @@ function renderDetailInner(){
       <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("结构分", sc.st, "#f0b90b")}</div>
       <div class="muted" style="margin-top:6px">共振投票：${Object.entries(s.res.voters).map(([k, v]) => `${k}${v > 0 ? "↑" : (v < 0 ? "↓" : "→")}`).join(" · ")}</div>
     </div>
-    <div class="box"><h3>K 线（MA5/10/20/60 · 日/周/月）</h3>
-      <div style="margin-bottom:6px">${[["D", "日线"], ["W", "周线"], ["M", "月线"]].map(([k, lab]) =>
-        `<span class="pill" data-kp="${k}" style="cursor:pointer;${curKP === k ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="setKPeriod('${k}')">${lab}</span>`).join("")}<span class="muted" id="kpNote"></span></div>
-      <div style="margin-bottom:6px;font-size:12px;color:var(--sub)">
+    <div class="box"><h3>图表 · 分时 / K 线（MA5/10/20/60）</h3>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+        ${[["TF", "分时"], ["D", "日K"], ["W", "周K"], ["M", "月K"]].map(([k, lab]) =>
+          `<span class="pill" data-cmode="${k}" style="cursor:pointer" onclick="setChartMode('${k}')">${lab}</span>`).join("")}
+        <span class="muted" id="chartMeta" style="font-size:11px"></span>
+      </div>
+      <div id="tfTiers" style="display:none;margin-bottom:6px">
+        ${["1m", "3m", "5m", "10m", "20m"].map(k =>
+          `<span class="pill" data-tfbtn="${k}" style="cursor:pointer" onclick="setTf('${k}')">${TF_LABEL[k]}</span>`).join("")}
+        <span class="muted">底色：蓝=杀戮区 · 金=Silver Bullet 窗口 · 紫线=当日常规时段 VWAP</span>
+        <div class="muted" id="tfNote" style="display:none;margin:2px 0;color:var(--gold)"></div>
+      </div>
+      <div id="kLayers" style="margin-bottom:6px;font-size:12px;color:var(--sub)">
         <label style="margin-right:12px"><input type="checkbox" id="ly-fvg" ${kLayers.fvg ? "checked" : ""}> FVG 区间</label>
         <label style="margin-right:12px"><input type="checkbox" id="ly-vp" ${kLayers.vp ? "checked" : ""}> 量价分布线（POC/VAH/VAL）</label>
         <label><input type="checkbox" id="ly-fib" ${kLayers.fib ? "checked" : ""}> 斐波位</label>
+        <span class="muted" id="kpNote"></span>
       </div>
-      <canvas class="chart" id="kcv"></canvas>
-      <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
-      <div class="muted">量柱金色 = 当日 RVOL ≥ 2 倍（相对成交量异动）。</div>
-      ${s.chips && s.chips.available
-        ? `<div class="muted" style="margin-top:10px"><b>筹码峰 · 换手衰减成本分布（日线）</b>：红色 = 选中价下方获利筹码，青色 = 上方套牢筹码；金线 = 选中日价格，白虚线 = 平均成本；与主图十字线联动（滑动时金线与获利盘随选中日走）</div>`
-        : `<div class="muted" style="margin-top:10px">量价分布直方图（按价格档累计成交量 · <b>日线近似口径</b>${s.chips ? "；股数缺失，按量价分布显示" : ""}；与主图十字线联动：滑动时高亮选中日收盘所在价格档）</div>`}
-      <canvas class="chart" id="vpcv" style="height:118px"></canvas>
-      <div class="kinfo" id="vpinfo"></div></div>
-    ${dayTfBlock}
-    <div class="box"><h3>指标副图（最多 4 个 · 与主图十字线同步）</h3>
-      <div id="subChips"></div>
-      <div class="muted" id="subHint" style="min-height:15px"></div>
-      <div id="subBox"></div></div>
+      <div style="display:flex;gap:8px;align-items:flex-start">
+        <div style="flex:1;min-width:0">
+          <canvas class="chart" id="kcv"></canvas>
+          <canvas class="chart" id="tfcv" style="display:none"></canvas>
+          <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
+          <div class="kinfo" id="tfinfo" style="display:none">按住分时图左右滑动，可查看每根 bar 的开 / 高 / 低 / 收与成交量。</div>
+        </div>
+        <div style="flex:0 0 34%;min-width:0">
+          <div id="chipsSide">
+            <div class="muted" style="font-size:11px;margin-bottom:2px">${s.chips && s.chips.available
+              ? "<b>筹码峰</b> · 换手衰减成本分布（模型估算，非 Level-2）：红=获利筹码 · 青=套牢筹码 · 金线=选中日价 · 白虚线=平均成本；随 K 线周期与十字线重算"
+              : "量价分布直方图（日线近似口径" + (s.chips ? "；股数缺失，按量价分布显示" : "") + "；与主图十字线联动）"}</div>
+            <canvas class="chart" id="vpcv"></canvas>
+            <div class="kinfo" id="vpinfo" style="font-size:11px"></div>
+          </div>
+          <div id="macdSide" style="display:none">
+            <div class="muted" style="font-size:11px;margin-bottom:2px">MACD（12/26/9 · 随分时周期联动）</div>
+            <canvas class="chart" id="tfmacd"></canvas>
+            <div class="kinfo" id="tfmacdinfo" style="font-size:11px"></div>
+          </div>
+        </div>
+      </div>
+      <div class="muted" id="chartNote" style="margin-top:4px"></div>
+      <div id="subWrap" style="margin-top:10px">
+        <div class="muted" style="margin-bottom:4px"><b>指标副图</b>（K 线下方自选 · 最多 4 个 · 与主图十字线同步；点选切换）</div>
+        <div id="subChips"></div>
+        <div class="muted" id="subHint" style="min-height:15px"></div>
+        <div id="subBox"></div>
+      </div>
+    </div>
     <div class="box"><h3>关键价位</h3>
       <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
       <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
@@ -1543,30 +1654,189 @@ function renderDetailInner(){
   const ak0 = activeK();
   if (cv && ak0) {
     cv._cross = ak0.c.length - 1;
-    drawKline(cv, ak0);
-    updKinfo(ak0.c.length - 1);
     attachCross(cv, syncCross);
   }
-  const dtf = $("#daytf");
-  if (dtf && s.tf && s.tf.available && s.tf.c && s.tf.c.length >= 2) {
-    dtf._cross = s.tf.c.length - 1;
-    drawDayTf(dtf, s.tf);
-    updDayTfinfo(s.tf.c.length - 1);
-    attachCross(dtf, i => { drawDayTf(dtf, s.tf); updDayTfinfo(i); });
-  }
-  drawVp(s.k ? s.k.c.length - 1 : null);
+  const tfcv0 = $("#tfcv");
+  if (tfcv0) attachCross(tfcv0, tfCross);
   renderSubChips();
-  renderSubBox();
   ["fvg", "vp", "fib"].forEach(key => {
     const el = $("#ly-" + key);
     if (el) el.addEventListener("change", () => { kLayers[key] = el.checked; const c2 = $("#kcv"); const ak = activeK(); if (c2 && ak) drawKline(c2, ak); });
   });
+  setChartMode("TF");
   try { applyDetailLive(); } catch (e) { console.error("detail-live", e); }
+  startDetailPolls(s.code);
   loadTfBox(s.code);
 }
 
 /* ---------- 分时分析（详情页，数据来自 intraday.json 的 tf 段） ---------- */
 let INTRA = null, intraPromise = null, curSeries = null, curTf = "5m";
+let tfState = "none", fbSer = null; // live=快照序列 / fallback=日构建分时 / none=缺失
+function resample3(s1){
+  // 3 分钟档：由 1 分钟序列按 3 分钟时间桶前端重采样（o 首 / h 高 / l 低 / c 末 / v 和）
+  const t = [], o = [], h = [], l = [], c = [], v = [];
+  let curKey = null;
+  for (let i = 0; i < s1.c.length; i++) {
+    const lab = s1.t[i], hm = lab.slice(6);
+    const mm = (+hm.slice(0, 2)) * 60 + (+hm.slice(3, 5));
+    const key = lab.slice(0, 5) + "|" + Math.floor(mm / 3);
+    if (key !== curKey) {
+      curKey = key;
+      t.push(lab); o.push(s1.o[i]); h.push(s1.h[i]); l.push(s1.l[i]); c.push(s1.c[i]); v.push(s1.v[i]);
+    } else {
+      const j = c.length - 1;
+      h[j] = Math.max(h[j], s1.h[i]); l[j] = Math.min(l[j], s1.l[i]);
+      c[j] = s1.c[i]; v[j] += s1.v[i];
+    }
+  }
+  return { t, o, h, l, c, v };
+}
+function with3m(ser){
+  if (ser && ser["1m"] && !tfEmpty(ser["1m"]) && !ser["3m"]) {
+    try { ser["3m"] = resample3(ser["1m"]); } catch (e) { /* 3m 派生失败不影响其他档位 */ }
+  }
+  return ser;
+}
+function renderTfNow(){
+  const cv = $("#tfcv");
+  if (!cv || !curData) return;
+  const cn = $("#chartNote");
+  if (curSeries) {
+    tfState = "live";
+    if (!curSeries[curTf] || tfEmpty(curSeries[curTf])) {
+      const alt = TF_PREF.find(k => curSeries[k] && !tfEmpty(curSeries[k]));
+      if (alt) curTf = alt;
+    }
+    if (cn) cn.textContent = "来源：1m/5m Yahoo 原生；3 分钟由 1 分钟前端重采样；10m/20m 由 5m 重采样。紫线 = 当日常规时段 VWAP（由本序列累计）。";
+    setTf(curTf);
+    updChartMeta();
+    return;
+  }
+  const tf = curData.tf;
+  if (tf && tf.available && tf.c && tf.c.length >= 2) {
+    tfState = "fallback";
+    if (cv._cross == null || cv._cross >= tf.c.length) cv._cross = tf.c.length - 1;
+    drawDayTf(cv, tf);
+    updDayTfinfo(cv._cross);
+    fbSer = { c: tf.c, t: tf.t.map(x => ((tf.date || "").slice(5)) + " " + x) };
+    const mc = $("#tfmacd");
+    if (mc) { mc._cross = cv._cross; drawTfMacd(mc, fbSer); updTfMacdInfo(cv._cross); }
+    const note = $("#tfNote");
+    if (note) {
+      note.style.display = "";
+      note.textContent = `盘中快照未覆盖本股分时序列，显示日构建分时（${tf.date || ""} · 生成 ${tf.generated_at || "—"}）`;
+    }
+    if (cn) cn.textContent = "蓝线 = 每分钟收盘价 · 紫线 = 均价线（当日累计 VWAP，典型价口径）· 灰虚线 = 昨收。";
+    updChartMeta();
+    return;
+  }
+  tfState = "none";
+  const info = $("#tfinfo");
+  if (info) info.textContent = "分时数据缺失（盘中快照未覆盖本股，且日构建未附分时数据）。";
+  updChartMeta();
+}
+function tfCross(i){
+  const cv = $("#tfcv");
+  if (!cv) return;
+  if (tfState === "live") {
+    const ser = curSeries && curSeries[curTf];
+    if (!ser) return;
+    drawTfChart(cv, ser);
+    updTfinfo(i);
+    const mc = $("#tfmacd");
+    if (mc) { mc._cross = i; drawTfMacd(mc, ser); updTfMacdInfo(i); }
+  } else if (tfState === "fallback") {
+    const tf = curData && curData.tf;
+    if (!tf) return;
+    drawDayTf(cv, tf);
+    updDayTfinfo(i);
+    const mc = $("#tfmacd");
+    if (mc && fbSer) { mc._cross = i; drawTfMacd(mc, fbSer); updTfMacdInfo(i); }
+  }
+}
+function updChartMeta(){
+  const el = $("#chartMeta");
+  if (!el) return;
+  if (chartMode === "TF") {
+    if (tfState === "live") el.textContent = `${LIVE_META.sess || "盘中"} · 分时数据 ${LIVE_META.at || "—"} · 分钟线约 1 分钟自动更新 · 报价头约 5 秒更新（腾讯行情）`;
+    else if (tfState === "fallback") el.textContent = "分时为日构建口径（盘中快照未覆盖本股）· 报价头约 5 秒更新（腾讯行情）";
+    else el.textContent = "分时数据缺失 · 报价头约 5 秒更新（腾讯行情）";
+  } else {
+    el.textContent = `K 线为收盘口径（数据日期 ${curData ? curData.date : "—"}）· 报价头约 5 秒更新（腾讯行情）`;
+  }
+}
+/* ---------- 详情页自动刷新（双节奏） ----------
+   报价头：腾讯美股行情秒级轮询（源开放 CORS，目标约 5 秒一跳；页面标注
+   腾讯行情自带时间；连续失败自动回退盘中快照口径并改标注，绝不假装）。
+   分时 / 分钟线：盘中快照约 1 分钟一班，前端同节奏轮询 intraday.json。 */
+let detailSeq = 0, snapPollT = null, qqPollT = null, qqMode = false, qqFails = 0, lastSnapAt = "";
+function stopDetailPolls(){
+  if (snapPollT) { clearInterval(snapPollT); snapPollT = null; }
+  if (qqPollT) { clearInterval(qqPollT); qqPollT = null; }
+}
+function detailVisible(){
+  const dv = $("#v-detail");
+  return !!(dv && dv.classList.contains("on") && curData && cur === curData.code);
+}
+function setCell(id, v){
+  const el = document.getElementById(id);
+  if (el && v != null && v !== "" && isFinite(parseFloat(v))) el.textContent = fmt(parseFloat(v));
+}
+function startDetailPolls(ticker){
+  stopDetailPolls();
+  qqMode = false; qqFails = 0;
+  lastSnapAt = (INTRA && INTRA.generated_at) || "";
+  const seq = ++detailSeq;
+  snapPollT = setInterval(async () => {
+    if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
+    try {
+      const r = await fetch("intraday.json", { cache: "no-store" });
+      if (!r.ok) return;
+      const s = await r.json();
+      INTRA = s; intraPromise = Promise.resolve(s);
+      if ((s.generated_at || "") === lastSnapAt) return;
+      lastSnapAt = s.generated_at || "";
+      try { applyLive(s); } catch (e) { console.error("poll-live", e); }
+      const ser = (s.tf_series || {})[ticker];
+      if (ser) {
+        curSeries = with3m(ser);
+        if (chartMode === "TF") renderTfNow();
+      }
+      updChartMeta();
+    } catch (e) { /* 单班失败静默，下一班再试 */ }
+  }, 60000);
+  const tickQQ = async () => {
+    if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
+    try {
+      const r = await fetch("https://qt.gtimg.cn/q=us" + ticker, { cache: "no-store" });
+      if (!r.ok) throw new Error("http " + r.status);
+      const txt = new TextDecoder("gbk").decode(await r.arrayBuffer());
+      const m = txt.match(/="([^"]*)"/);
+      if (!m) throw new Error("parse");
+      const f = m[1].split("~");
+      const price = parseFloat(f[3]), pct = parseFloat(f[32]);
+      if (!price || !isFinite(price) || !isFinite(pct)) throw new Error("fields");
+      qqFails = 0; qqMode = true;
+      const pEl = $("#dClose"), cEl = $("#dChg"), nEl = $("#dLive");
+      if (pEl) { pEl.textContent = fmt(price); pEl.className = cls(pct); }
+      if (cEl) { cEl.textContent = sgn(pct); cEl.className = "chg " + cls(pct); }
+      setCell("dOpen", f[5]); setCell("dHigh", f[33]); setCell("dLow", f[34]);
+      const volEl = $("#dVol");
+      if (volEl && f[6] && isFinite(parseFloat(f[6]))) volEl.textContent = volTxt(parseFloat(f[6]));
+      if (nEl) nEl.textContent = `腾讯行情价（${f[30] || "—"} ET · 约 5 秒自动更新）· 下方分析为最近收盘数据`;
+    } catch (e) {
+      qqFails++;
+      if (qqFails === 3 && qqMode) {
+        qqMode = false;
+        try { applyDetailLive(); } catch (_) { /* 回退快照标注失败则保持原标注 */ }
+      }
+      if (qqFails >= 6 && qqPollT) { clearInterval(qqPollT); qqPollT = null; }
+    }
+  };
+  qqPollT = setInterval(tickQQ, 5000);
+  tickQQ();
+}
+
 function getIntra(){
   if (INTRA) return Promise.resolve(INTRA);
   if (!intraPromise) intraPromise = fetch("intraday.json", {cache: "no-store"})
@@ -1724,8 +1994,8 @@ function updDayTfinfo(i){
   const chgTxt = chg == null ? "—" : (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%";
   el.innerHTML = `<b>${tf.t[i]} ET</b> 价 ${fmt(tf.c[i])} <span class="${cc}">${chgTxt}</span> 均价 ${fmt(tf.a[i])} 量 ${barVol(tf.v[i])}`;
 }
-const TF_LABEL = { "1m": "1 分钟", "5m": "5 分钟", "10m": "10 分钟", "20m": "20 分钟" };
-const TF_PREF = ["5m", "1m", "10m", "20m"]; // 空档回退顺序：优先 5m
+const TF_LABEL = { "1m": "1 分钟", "3m": "3 分钟", "5m": "5 分钟", "10m": "10 分钟", "20m": "20 分钟" };
+const TF_PREF = ["5m", "1m", "3m", "10m", "20m"]; // 空档回退顺序：优先 5m
 const tfEmpty = ser => !ser || !ser.c || ser.c.length === 0;
 /* ---------- 分时 MACD（12/26/9，由当前分时周期收盘序列现算，随周期联动） ---------- */
 function macdOf(closes){
@@ -1784,7 +2054,7 @@ function drawTfMacd(cv, ser){
   g.fillText("DIF 金 · DEA 蓝 · 柱=2×(DIF-DEA)", 1, H - 2);
 }
 function updTfMacdInfo(i){
-  const el = $("#tfmacdinfo"), ser = curSeries && curSeries[curTf];
+  const el = $("#tfmacdinfo"), ser = tfState === "live" ? (curSeries && curSeries[curTf]) : fbSer;
   if (!el || !ser) return;
   const m = ser._macd || (ser._macd = macdOf(ser.c));
   if (!m || i == null || i < 0 || i >= ser.c.length) { el.innerHTML = ""; return; }
@@ -1815,6 +2085,7 @@ function setTf(tf){
   curTf = eff;
   document.querySelectorAll("[data-tfbtn]").forEach(b =>
     b.style.borderColor = b.dataset.tfbtn === eff ? "var(--gold)" : "var(--line)");
+  if (chartMode !== "TF") return; // K 线模式下只记档位，切回分时时再绘
   const cv = $("#tfcv");
   if (cv && curSeries && curSeries[eff]) {
     const ser = curSeries[eff];
@@ -1843,10 +2114,16 @@ async function loadTfBox(ticker){
         staleNote = `<p class="muted" style="color:var(--gold);margin-bottom:6px">提示：当前为盘中时段，但盘中快照尚未更新（本文件生成于 ${esc(s.generated_at || "—")}），下方分时为最近一班快照的数据。</p>`;
     } catch (e) { /* 时区换算失败则不提示 */ }
     const tf = (s.tf || {})[ticker];
+    const series0 = (s.tf_series || {})[ticker] || null;
+    if (series0) curSeries = with3m(series0);
     if (!tf) {
-      box.innerHTML = '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。</p>';
+      box.innerHTML = series0
+        ? staleNote + '<p class="muted">分时信号灯 / ORB 未覆盖本股（快照信号口径仅覆盖精选池）；分时图与分钟线见上方「图表」区。</p>'
+        : '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。</p>';
       const oe0 = $("#strat-orb-state");
       if (oe0) oe0.textContent = "· 盘中快照 ORB：缺失（无分时数据）";
+      if (chartMode === "TF") renderTfNow();
+      updChartMeta();
       return;
     }
     const orbEl = $("#strat-orb-state");
@@ -1865,25 +2142,8 @@ async function loadTfBox(ticker){
       : `<div class="kv"><span class="k">ORB 开盘区间</span><span class="val muted">${esc(orb.status || "缺失")}${orb.note ? " · " + esc(orb.note) : ""}</span></div>`;
     const kz = (tf.kz_fvg || []).map(f =>
       `<div class="kv"><span class="k">${f.time} ET · ${esc(f.kz)}${f.silver ? " · " + esc(f.silver) : ""}</span><span class="val ${f.type === "bull" ? "up" : "down"}">${f.type === "bull" ? "看涨" : "看跌"} FVG ${fmt(f.bottom)} ~ ${fmt(f.top)}（未回补）</span></div>`).join("");
-    curSeries = (s.tf_series || {})[ticker] || null;
-    const tfKeys = curSeries ? ["1m", "5m", "10m", "20m"].filter(k => curSeries[k]) : [];
-    const chartHtml = tfKeys.length ? `
-      <div style="margin:8px 0 4px">${tfKeys.map(k =>
-        `<span class="pill" data-tfbtn="${k}" style="cursor:pointer;${k === curTf ? "border-color:var(--gold)" : ""}" onclick="setTf('${k}')">${k}</span>`).join("")}
-      <span class="muted">底色：蓝=杀戮区 · 金=Silver Bullet 窗口 · 紫线=当日常规时段 VWAP</span></div>
-      <div class="muted" id="tfNote" style="display:none;margin:2px 0;color:var(--gold)"></div>
-      <div style="display:flex;gap:8px;align-items:flex-start">
-        <div style="flex:1;min-width:0">
-          <canvas class="chart" id="tfcv"></canvas>
-          <div class="kinfo" id="tfinfo">按住分时图左右滑动，可查看每根 bar 的开 / 高 / 低 / 收与成交量。</div>
-        </div>
-        <div style="flex:0 0 34%;min-width:0">
-          <div class="muted" style="font-size:11px;margin-bottom:2px">MACD（12/26/9 · 随分时周期联动）</div>
-          <canvas class="chart" id="tfmacd"></canvas>
-          <div class="kinfo" id="tfmacdinfo" style="font-size:11px"></div>
-        </div>
-      </div>
-      <div class="muted">来源：${esc((curSeries.src || {})["10m"] ? "1m/5m Yahoo 原生；10m/20m 由 5m 重采样（resampled_from_5m）" : "Yahoo 分钟线")}；右侧 MACD 由所选分时周期收盘序列现算（EMA12/26/9 口径）。</div>`
+    const chartPtr = curSeries
+      ? '<p class="muted" style="margin-top:6px">分时图与分钟 K 线在上方「图表」区：分时 | 日K | 周K | 月K 并列切换，分钟档 1 / 3 / 5 / 10 / 20 分钟，盘中约每分钟自动更新、报价头约 5 秒更新。</p>'
       : '<p class="muted" style="margin-top:6px">本股不在分时图覆盖范围（仅指数 ETF + 成交额 Top 30 有分时序列）；上方趋势灯为全池口径。</p>';
     box.innerHTML = staleNote + `
       <div class="grid" style="grid-template-columns:repeat(5,1fr)">${["1m", "5m", "15m", "30m", "60m"].map(light).join("")}</div>
@@ -1892,20 +2152,9 @@ async function loadTfBox(ticker){
       <div class="kv"><span class="k">5 分钟 RSI(14)</span><span class="val">${tf.rsi5 ?? "—"}</span></div>
       <div class="kv"><span class="k">多周期共振</span><span class="val">${tf.up_count ?? "—"}/5 档趋势向上 · ${tf.down_count ?? "—"}/5 向下</span></div>
       ${kz ? `<div class="muted" style="margin-top:4px">杀戮区内形成的未回补 FVG（ICT）</div>${kz}` : ""}
-      ${chartHtml}`;
-    if (tfKeys.length) {
-      if (!tfKeys.includes(curTf)) curTf = tfKeys[0];
-      setTf(curTf);
-      const tfcv = $("#tfcv");
-      if (tfcv) attachCross(tfcv, i => {
-        const ser = curSeries && curSeries[curTf];
-        if (ser) {
-          drawTfChart(tfcv, ser); updTfinfo(i);
-          const mc = $("#tfmacd");
-          if (mc) { mc._cross = i; drawTfMacd(mc, ser); updTfMacdInfo(i); }
-        }
-      });
-    }
+      ${chartPtr}`;
+    if (chartMode === "TF") renderTfNow();
+    updChartMeta();
   } catch (e) {
     if ($("#tfbox")) $("#tfbox").innerHTML = '<p class="muted">分时数据缺失（盘中快照文件暂不可用）。</p>';
   }
