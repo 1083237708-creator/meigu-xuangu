@@ -6,6 +6,10 @@ name: daily-site
 on:
   schedule:
     - cron: "40 21 * * 1-5"
+    # 备档：00:40 UTC（周二至周六）= 北京 08:40。GitHub schedule 曾出现
+    # 约 12 小时量级的延迟，备档 + 下方 guard 幂等守卫配合：主档已发布
+    # 目标交易日数据时备档自动跳过，未发布则补跑。
+    - cron: "40 0 * * 2-6"
   workflow_dispatch:
 
 permissions:
@@ -19,7 +23,59 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 幂等守卫（仅 schedule 事件）：线上 index.json 的 trade_date 已是
+  # 目标交易日（纽约时间最近一个已收盘的工作日）则输出 skip=true，
+  # build-and-deploy 跳过、本次运行直接成功结束。手动 dispatch 不守卫。
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: Idempotency guard (skip if target trade_date already live)
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PYEOF'
+          import datetime, json, os, urllib.request
+          from zoneinfo import ZoneInfo
+
+          def emit(skip, why):
+              print(why)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"skip={'true' if skip else 'false'}\n")
+
+          if os.environ.get("EVENT_NAME") != "schedule":
+              emit(False, "non-schedule event: guard off, build proceeds")
+              raise SystemExit(0)
+
+          now = datetime.datetime.now(ZoneInfo("America/New_York"))
+          d = now.date()
+          if now.time() < datetime.time(16, 30):
+              d -= datetime.timedelta(days=1)
+          while d.weekday() >= 5:
+              d -= datetime.timedelta(days=1)
+          target = d.isoformat()
+
+          try:
+              req = urllib.request.Request(
+                  "https://1083237708-creator.github.io/meigu-xuangu/index.json",
+                  headers={"User-Agent": "daily-site-guard"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  live = json.load(r).get("trade_date", "")
+          except Exception as e:
+              emit(False, f"live index.json check failed ({e}): build proceeds")
+              raise SystemExit(0)
+
+          emit(live == target,
+               f"target trade_date={target} live trade_date={live} "
+               f"-> {'skip' if live == target else 'build'}")
+          PYEOF
+
   build-and-deploy:
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment:
