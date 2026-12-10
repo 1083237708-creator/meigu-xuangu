@@ -33,7 +33,9 @@ def write_gex_json(result: dict, out_dir: str) -> str:
     """把结果写成 <out_dir>/gex.json（总览 + 明细），返回文件路径。"""
     os.makedirs(out_dir, exist_ok=True)
     doc = dict(result["overview"])
-    doc["details"] = result["payloads"]
+    # 总览 gex.json 不带 flip_inputs（154只会过大）；秒级重算输入只进个股详情JSON
+    doc["details"] = {t: {k: v for k, v in p.items() if k != "flip_inputs"}
+                      for t, p in result["payloads"].items()}
     path = os.path.join(out_dir, "gex.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))

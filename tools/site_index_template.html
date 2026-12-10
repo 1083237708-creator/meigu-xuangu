@@ -676,8 +676,9 @@ async function renderGex(){
     <div class="cd">Call 墙 <b style="color:var(--up)">${fmt(x.call_wall)}</b> · Put 墙 <b style="color:var(--down)">${fmt(x.put_wall)}</b> · 翻转点 ${x.flip != null ? fmt(x.flip) : "—"} · P/C OI ${x.pc_ratio ?? "—"}</div></div>
     <div class="price"><div class="p ${x.net_gex >= 0 ? "up" : "down"}" style="font-size:15px">${gexUsd(x.net_gex)}</div><div class="chg" style="color:var(--sub)">净 GEX / 1% · ${x.regime === "positive" ? "正 Gamma" : "负 Gamma"}</div></div>
   </div>`).join("");
-  el.innerHTML = foldSec("home-gex", `期权墙 · GEX 总览（${rows.length} 只）`, body +
-    `<p class="muted" style="margin:4px 2px 0">CBOE 延迟数据 · 模型估算，非实时。净 GEX = 做市商 Gamma 敞口估算（每 1% 波动美元数，朴素符号假设 Call+ / Put−）；正 Gamma 区做市商对冲倾向压波动，负 Gamma 区倾向放大波动。点任意一行看该标的期权墙明细。</p>`);
+  el.innerHTML = foldSec("home-gex", `期权墙 · 期权关键位（${rows.length} 只${g.missing && g.missing.length ? " · 缺失 " + g.missing.length + " 只" : ""}）`, body +
+    (g.missing && g.missing.length ? `<p class="muted" style="margin:4px 2px 0">缺失：${g.missing.map(m => esc(m.ticker) + "（" + esc(m.reason || "未取到") + "）").join("、")}</p>` : "") +
+    `<p class="muted" style="margin:4px 2px 0">OI日频不变 · IV延迟约15分钟 · 个股详情现价秒级重算Flip。人话：Gamma Flip 上方偏稳、下方波动放大；Call墙=上方压力参考，Put墙=下方支撑参考。净 GEX = 做市商 Gamma 敞口估算（每 1% 波动美元数，朴素符号假设 Call+ / Put−）；正 Gamma 区做市商对冲倾向压波动，负 Gamma 区倾向放大波动。点任意一行看该标的期权墙明细。</p>`);
 }
 
 function renderMacro(mk, checkedAt){
@@ -2048,7 +2049,9 @@ function renderDetailInner(){
   } else if (!s.etf) {
     newsBlock = `<div class="box"><h3>新闻与公告（SEC 8-K · 近 30 天）</h3><div class="muted">仅评分榜 Top 50 计算个股新闻，本股未覆盖。</div></div>`;
   }
-  // 期权墙（GEX · CBOE 延迟链自算；仅指数 ETF 与高流动性大票覆盖）
+  // 期权墙（GEX · CBOE 延迟约15分钟链自算；154只池全量，缺失标原因）
+  window.__gexLive = (s.gex && s.gex.available && s.gex.flip_inputs)
+    ? {ticker: s.code, inputs: s.gex.flip_inputs} : null;
   let gexBlock = "";
   if (s.gex) {
     const gx = s.gex;
@@ -2071,19 +2074,20 @@ function renderDetailInner(){
       gexBlock = `<div class="box"><h3>期权墙（GEX · Gamma 敞口）</h3>
         <div class="kv"><span class="k">Call Wall（Call 未平仓最大行权价）</span><span class="val up" style="font-weight:700">${gx.call_wall ? fmt(gx.call_wall.strike) + " · OI " + volTxt(gx.call_wall.oi) : "—"}</span></div>
         <div class="kv"><span class="k">Put Wall（Put 未平仓最大行权价）</span><span class="val down" style="font-weight:700">${gx.put_wall ? fmt(gx.put_wall.strike) + " · OI " + volTxt(gx.put_wall.oi) : "—"}</span></div>
-        <div class="kv"><span class="k">Gamma 翻转点（净 GEX 变号价位）</span><span class="val" style="font-weight:700">${gx.flip != null ? fmt(gx.flip) : "—"}</span></div>
+        <div class="kv"><span class="k">Gamma 翻转点（净 GEX 变号价位）</span><span class="val" style="font-weight:700" id="gexFlipVal">${gx.flip != null ? fmt(gx.flip) : "—"}</span></div>
+        <div class="kv"><span class="k">新鲜度</span><span class="val muted" id="gexFresh">OI 日频不变 · IV 延迟约15分钟 · 现价秒级重算中…</span></div>
         ${gx.flip_note ? `<div class="kv"><span class="k">翻转点说明</span><span class="val muted">${esc(gx.flip_note)}</span></div>` : ""}
         <div class="kv"><span class="k">净 GEX（每 1% 波动 · ${gx.regime === "positive" ? "正 Gamma" : "负 Gamma"}）</span><span class="val ${gx.regime === "positive" ? "up" : "down"}" style="font-weight:700">${gexUsd(gx.net_gex)}</span></div>
         <div class="kv"><span class="k">Call / Put 未平仓量（P/C 比）</span><span class="val">${volTxt(gx.call_oi)} / ${volTxt(gx.put_oi)}（${gx.pc_ratio ?? "—"}）</span></div>
         <div class="kv"><span class="k">期权链规模</span><span class="val">${gx.contracts} 条合约（现价 0.5–2.0 倍带内） · ${gx.expiries} 个到期日 · 最近到期 ${gx.nearest_expiry || "—"}${gx.contracts_band_out ? " · 带外剔除 " + gx.contracts_band_out + " 条" : ""}</span></div>
         <div style="margin-top:8px"><div class="muted" style="margin-bottom:4px">分行权价净 GEX（绿 = Call 主导 · 红 = Put 主导）</div>${bars}</div>
         <div class="muted" style="margin-top:6px">读法：正 Gamma 区做市商对冲倾向逆势买卖、压波动；负 Gamma 区倾向顺势对冲、放大波动；翻转点是两区切换的估算价位。Call/Put Wall 为未平仓最集中的行权价（常用作压力/支撑参考）。</div>
-        <div class="muted" style="margin-top:4px">来源：CBOE 延迟期权链${gx.fetched_at ? " · 抓取 " + gx.fetched_at : ""}；现价 ${fmt(gx.spot)} 为 CBOE 口径。${esc(gx.caliber || "CBOE 延迟数据 · 模型估算，非实时")}</div></div>`;
+        <div class="muted" style="margin-top:4px">来源：CBOE 延迟约15分钟期权链${gx.fetched_at ? " · 抓取 " + gx.fetched_at : ""}；现价 ${fmt(gx.spot)} 为 CBOE 口径。${esc(gx.caliber || "CBOE 延迟数据 · 模型估算，非实时")}</div></div>`;
     } else {
       gexBlock = `<div class="box"><h3>期权墙（GEX · Gamma 敞口）</h3><div class="muted">${esc(gx.note || "期权墙数据缺失")}</div></div>`;
     }
   } else {
-    gexBlock = `<div class="box"><h3>期权墙（GEX · Gamma 敞口）</h3><div class="muted">本股未纳入期权墙覆盖（仅 SPY/QQQ/IWM/DIA 与高流动性大票按 CBOE 期权链规模计算）。</div></div>`;
+    gexBlock = `<div class="box"><h3>期权墙（GEX · Gamma 敞口）</h3><div class="muted">期权关键位数据缺失（154只池全量计算，本股本次未取到 CBOE 期权链，见总览缺失名单）。</div></div>`;
   }
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
@@ -2371,6 +2375,29 @@ function startDetailPolls(ticker){
       updChartMeta();
     } catch (e) { /* 单班失败静默，下一班再试 */ }
   }, 60000);
+
+  const bsGammaJS = (S,K,T,iv) => {
+    if (S<=0||K<=0||T<=0||iv<=0) return 0;
+    const sq=Math.sqrt(T), d1=(Math.log(S/K)+(0.04+0.5*iv*iv)*T)/(iv*sq);
+    return Math.exp(-0.5*d1*d1)/Math.sqrt(2*Math.PI)/(S*iv*sq);
+  };
+  const gexFlipLive = (inputs, spot) => {
+    const net = S => inputs.reduce((a,[k,sgn,oi,iv,T]) =>
+      a + sgn*bsGammaJS(S,k,T,iv)*oi*100*S*S*0.01, 0);
+    let prevS=0.75*spot, prevV=net(prevS), best=null;
+    for (let i=1;i<=60;i++){
+      const S=spot*(0.75+0.55*i/60), v=net(S);
+      if (prevV===0 || (prevV<0)!==(v<0)){
+        let lo=prevS, hi=S;
+        for (let j=0;j<16;j++){ const mid=(lo+hi)/2;
+          ((net(lo)<0)===(net(mid)<0)) ? lo=mid : hi=mid; }
+        const root=(lo+hi)/2;
+        if (best==null || Math.abs(root-spot)<Math.abs(best-spot)) best=root;
+      }
+      prevS=S; prevV=v;
+    }
+    return best;
+  };
   const tickQQ = async () => {
     if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
     if (document.hidden) return; // 后台暂停
@@ -2396,6 +2423,13 @@ function startDetailPolls(ticker){
       const volEl = $("#dVol");
       if (volEl && f[6] && isFinite(parseFloat(f[6]))) volEl.textContent = volTxt(parseFloat(f[6]));
       if (nEl) nEl.textContent = `腾讯行情价（${f[30] || "—"} ET · ${etPhaseNow() === "live" ? "约 5 秒自动更新" : "非盘中时段每 5 分钟心跳更新"}）· 下方分析为最近收盘数据`;
+      const gl = window.__gexLive;
+      if (gl && gl.ticker === ticker) {
+        const fv = gexFlipLive(gl.inputs, price);
+        const fEl = $("#gexFlipVal"), frEl = $("#gexFresh");
+        if (fEl) fEl.textContent = fv != null ? fmt(fv) : "无变号点";
+        if (frEl) frEl.textContent = `OI 日频不变 · IV 延迟约15分钟 · Flip 已按秒级现价 ${fmt(price)} 重算（${f[30] || ""} ET）`;
+      }
     } catch (e) {
       qqFails++;
       if (qqFails === 3 && qqMode) {
@@ -3190,7 +3224,7 @@ function renderIdxRow(){
 function renderFoot(){
   $("#foot").innerHTML = `数据为美股收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
     生成于 ${D.generated_at} · ${(D.stats || {}).pool_note || ""}<br>
-    数据源：K线/行情 腾讯美股通道（前复权）· 分钟线 Yahoo v8 chart（分时图 1m/5m 原生、10m/20m 由 5m 重采样；周/月 K 线由日线聚合）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）· 恐慌贪婪 自研指数（VIX 为 CBOE 官方数据）· 宏观 FRED / 纽约联储 / BLS / 美财政部官方源 · 期权墙 CBOE 延迟期权链（自算 GEX）<br>
+    数据源：K线/行情 腾讯美股通道（前复权）· 分钟线 Yahoo v8 chart（分时图 1m/5m 原生、10m/20m 由 5m 重采样；周/月 K 线由日线聚合）· 内部人 SEC EDGAR Form 4 · 做空 FINRA Reg SHO · 新闻 Nasdaq RSS + SEC EDGAR 8-K（延长时段价 Yahoo）· 恐慌贪婪 自研指数（VIX 为 CBOE 官方数据）· 宏观 FRED / 纽约联储 / BLS / 美财政部官方源 · 期权关键位 CBOE 延迟约15分钟期权链（自算 GEX，154只全量）<br>
     美股量化选股引擎（形态/技术/SMC 结构综合评分 + FVG / 量价分布 / 斐波与背离）· 仅供研究，不构成投资建议`;
 }
 fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); }).then(d => {

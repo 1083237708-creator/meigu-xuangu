@@ -19,9 +19,10 @@
   /365、0DTE 取 0.5 天下限），找净 GEX 变号、离现价最近的价位；
   IV≤0 的合约不进翻转曲线（仍以 CBOE gamma 进现价口径），网格
   [0.75S, 1.30S] 内无变号则记 None 并注明。
-覆盖范围：SPY/QQQ/IWM/DIA 四个指数 ETF 必算；个股从 CANDIDATES_STOCKS
-候选名单（池内高流动性大票）按链规模门槛筛选——合约数 ≥ MIN_OPTIONS
-且总 OI ≥ MIN_TOTAL_OI 才纳入，未达标/拉取失败如实记入 missing。
+覆盖范围：股票池 154 只全量逐只计算（2026-12-11 起去掉旧链规模门槛，
+拉到即算）；无期权/拉取失败如实记入 missing 并标原因，不编造。
+数据源经 provider 接口隔离（默认 CboeDelayedProvider，延迟约15分钟），
+秒级源调研落地后只换 provider，计算与展示层不动。
 """
 from __future__ import annotations
 
@@ -57,11 +58,19 @@ CANDIDATE_STOCKS = [
     "COST", "JPM", "BAC", "XOM", "CVX", "WMT", "HD", "MA", "V", "UNH",
     "LLY", "COIN", "MSTR", "SMCI", "ARM", "MRVL", "UBER", "PYPL",
 ]
-GEX_CANDIDATES = INDEX_ETFS + CANDIDATE_STOCKS
+def _pool_tickers():
+    try:
+        from app.universe import UNIVERSE
+        return [u["ticker"] for u in UNIVERSE]
+    except Exception:
+        return INDEX_ETFS + CANDIDATE_STOCKS
+
+GEX_CANDIDATES = _pool_tickers()  # 154只全量
 
 _OCC_RE = re.compile(r"^(.+?)(\d{6})([CP])(\d{8})$")
 
-CALIBER = ("CBOE 延迟数据 · 模型估算，非实时；净 GEX 符号为朴素做市商假设"
+CALIBER = ("OI 日频不变 · IV 为 CBOE 延迟约15分钟口径 · 现价秒级（腾讯）"
+           "每约5秒重算 Gamma Flip；净 GEX 符号为朴素做市商假设"
            "（Call+ / Put−），翻转点为 BS 简化重算（r=4%、q=0）；"
            "统计带为现价 0.5–2.0 倍行权价（剔除拆股调整等非标准系列）")
 
@@ -98,20 +107,37 @@ def bs_gamma(S: float, K: float, T: float, sigma: float,
     return math.exp(-q * T) * pdf / (S * sigma * sqrtT)
 
 
+class CboeDelayedProvider:
+    """可替换数据源接口：fetch(ticker)->原始链dict（data.current_price/options）。
+    当前 CBOE 延迟约15分钟；秒级源接入时实现同接口替换 PROVIDER 即可。"""
+    name = "CBOE delayed quotes（延迟约15分钟）"
+    delay_label = "延迟约15分钟 · 非实时"
+
+    def fetch(self, ticker: str, timeout: int = 60) -> dict:
+        url = CBOE_URL.format(t=ticker)
+        last = None
+        for attempt in range(2):  # 403等瞬时失败重试1次
+            try:
+                r = requests.get(url, timeout=timeout, headers={
+                    "User-Agent": UA,
+                    "Accept": "application/json,text/plain,*/*",
+                    "Referer": "https://www.cboe.com/delayed_quotes/",
+                })
+                r.raise_for_status()
+                doc = r.json()
+                if not (doc.get("data") or {}).get("options"):
+                    raise ValueError(f"{ticker}: CBOE 返回无 options")
+                return doc
+            except Exception as e:  # noqa: BLE001
+                last = e
+                if attempt == 0:
+                    time.sleep(1.5)
+        raise last
+
+PROVIDER = CboeDelayedProvider()
+
 def fetch_chain(ticker: str, timeout: int = 60) -> dict:
-    """拉 CBOE 延迟期权链原始 JSON；失败抛异常（调用方兜底）。"""
-    url = CBOE_URL.format(t=ticker)
-    r = requests.get(url, timeout=timeout, headers={
-        "User-Agent": UA,
-        "Accept": "application/json,text/plain,*/*",
-        "Referer": "https://www.cboe.com/delayed_quotes/",
-    })
-    r.raise_for_status()
-    doc = r.json()
-    data = doc.get("data") or {}
-    if not data.get("options"):
-        raise ValueError(f"{ticker}: CBOE 返回无 options")
-    return doc
+    return PROVIDER.fetch(ticker, timeout=timeout)
 
 
 def _r2(x):
@@ -242,6 +268,17 @@ def compute_gex(ticker: str, doc: dict, today: date | None = None) -> dict:
             })
 
     total_oi = call_oi + put_oi
+    # 秒级重算输入：按(行权价,方向,到期T)聚合 OI、OI加权 IV。
+    # OI日频/IV延迟15分钟不变，前端用秒级现价重算 Flip（同BS口径）。
+    agg = {}
+    for k, cp, oi, g0, iv, T in contracts:
+        if oi <= 0 or iv <= 0.01:
+            continue
+        key = (k, 1 if cp == "C" else -1, round(T, 4))
+        a = agg.setdefault(key, [0.0, 0.0])
+        a[0] += oi; a[1] += oi * iv
+    flip_inputs = [[k, sgn, int(oi), round(ivw / oi, 4), T]
+                   for (k, sgn, T), (oi, ivw) in sorted(agg.items())]
     return {
         "available": True,
         "source": "CBOE delayed quotes",
@@ -269,6 +306,9 @@ def compute_gex(ticker: str, doc: dict, today: date | None = None) -> dict:
         "flip": flip,
         "flip_note": flip_note,
         "by_strike": chart_rows,
+        "flip_inputs": flip_inputs,
+        "freshness": {"oi": "日频不变", "iv": "CBOE延迟约15分钟",
+                      "spot": "腾讯秒级（约5秒）", "flip": "随现价重算"},
         "caliber": CALIBER,
     }
 
@@ -276,9 +316,7 @@ def compute_gex(ticker: str, doc: dict, today: date | None = None) -> dict:
 def build_gex(candidates: list[str] | None = None,
               sleep_s: float = 0.3) -> dict:
     """逐只拉链 + 计算；返回 {payloads, overview, missing}。
-
-    指数 ETF 必算（拉到即纳入）；个股须过链规模门槛。单只失败不中断。
-    """
+    154只全量拉到即算（无门槛）；单只失败记 missing 不中断。"""
     cands = candidates or GEX_CANDIDATES
     payloads: dict[str, dict] = {}
     missing: list[dict] = []
@@ -286,17 +324,6 @@ def build_gex(candidates: list[str] | None = None,
         try:
             doc = fetch_chain(t)
             p = compute_gex(t, doc)
-            if t not in INDEX_ETFS and (
-                    p["contracts"] < MIN_OPTIONS
-                    or p["total_oi"] < MIN_TOTAL_OI):
-                missing.append({
-                    "ticker": t,
-                    "reason": (f"链规模未达门槛（合约 {p['contracts']} / "
-                               f"总 OI {p['total_oi']}）"),
-                })
-                print(f"[gex] {t} 未达门槛跳过：合约 {p['contracts']}，"
-                      f"总 OI {p['total_oi']}", flush=True)
-                continue
             payloads[t] = p
             print(f"[gex] {t} OK：现价 {p['spot']}，净 GEX {p['net_gex']}，"
                   f"Call Wall {p['call_wall']['strike'] if p['call_wall'] else '—'}，"
@@ -320,11 +347,10 @@ def build_gex(candidates: list[str] | None = None,
     covered.sort(key=lambda x: -abs(x["net_gex"]))
     overview = {
         "generated_at": datetime.now(ET).strftime("%Y-%m-%d %H:%M ET"),
-        "source": "CBOE delayed quotes（cdn.cboe.com 延迟期权链）",
+        "source": PROVIDER.name + "（cdn.cboe.com 延迟期权链）",
+        "delay_label": PROVIDER.delay_label,
         "caliber": CALIBER,
-        "thresholds": {"min_options": MIN_OPTIONS,
-                       "min_total_oi": MIN_TOTAL_OI,
-                       "note": "指数 ETF（SPY/QQQ/IWM/DIA）必算；个股过门槛才纳入"},
+        "thresholds": {"note": "154只池全量计算，无链规模门槛；缺失标原因"},
         "covered": covered,
         "missing": missing,
     }
