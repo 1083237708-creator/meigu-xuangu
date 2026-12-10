@@ -867,6 +867,26 @@ def main() -> None:
             print(f"[warn] GEX 期权墙步骤异常（不中断）：{str(e)[:150]}",
                   flush=True)
 
+    # —— 「论坛」栏（tools/build_forum.py，与踏平纳指工作台同口径）：
+    # ARK 每日持仓+两日差分调仓 / SEC 13F 12 人季度持仓与增减 /
+    # StockTwits 热度。昨日 ARK 持仓与 13F 缓存取自线上上一版
+    # forum.json；抓取失败保留上一版并标注。整段独立兜底，不拖累
+    # 日构建；不进选股评分。——
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import build_forum as bf
+
+        forum_doc = bf.run(args.out)
+        ark_funds = (forum_doc.get("ark") or {}).get("funds", [])
+        f13_people = (forum_doc.get("f13") or {}).get("people", [])
+        print(f"[info] 论坛栏完成：ARK {len(ark_funds)} 只基金 / "
+              f"13F {sum(1 for p in f13_people if p.get('status') == 'ok')}"
+              f"/{len(f13_people)} 人 / StockTwits "
+              f"{len((forum_doc.get('stocktwits') or {}).get('rows', []))} 条"
+              f"（errors={forum_doc.get('errors')}）", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 论坛栏步骤异常（不中断）：{str(e)[:150]}", flush=True)
+
     print(f"[done] 成功 {len(search_idx)}/{len(codes)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(codes), 1):.2f}s"
           f"（{args.procs} 进程墙钟）→ {args.out}", flush=True)

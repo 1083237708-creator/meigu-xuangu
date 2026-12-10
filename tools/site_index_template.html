@@ -249,6 +249,7 @@
     <div class="searchbox"><input id="q" type="search" placeholder="输入代码或公司名，如：NVDA / 英伟达 / Apple" autocomplete="off"></div>
     <div id="sres"><p class="muted">美股龙头精选池共 <span id="total_n"></span> 只（非全市场），输入即搜，点任意一只看综合分析。</p></div>
   </section>
+  <section class="view" id="v-forum"><p class="muted" style="padding:16px 2px">加载论坛数据…</p></section>
   <section class="view" id="v-detail"></section>
 </main>
 <footer id="foot"></footer>
@@ -256,6 +257,7 @@
   <button data-v="home" class="on">总览</button>
   <button data-v="intra">盘中</button>
   <button data-v="etf">ETF</button>
+  <button data-v="forum">论坛</button>
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
 </nav>
@@ -3081,6 +3083,82 @@ function etfPaintList(){
   });
 }
 
+/* ---------- 「论坛」栏（与踏平纳指工作台同口径：ARK 每日持仓+差分调仓 /
+   13F 季度持仓与增减 / StockTwits 热度；不跟单、不进选股评分） ---------- */
+let FORUM = null, forumLoading = false;
+const kindTxt = k => ({new: "新建", exit: "清仓", add: "增持", trim: "减持"})[k] || k;
+const shTxt = v => (v > 0 ? "+" : "") + Math.round(v).toLocaleString("en-US") + " 股";
+function loadForum(force){
+  if (FORUM && !force) { renderForum(); return; }
+  if (forumLoading) return;
+  forumLoading = true;
+  fetch("forum.json").then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+    .then(d => { FORUM = d; renderForum(); })
+    .catch(e => { console.error("forum.json", e);
+      $("#v-forum").innerHTML = '<p class="muted" style="padding:16px 2px">论坛数据缺失（forum.json 未发布或加载失败）。</p>'; })
+    .finally(() => { forumLoading = false; });
+}
+function renderForum(){
+  const d = FORUM; if (!d) return;
+  let html = `<p class="muted" style="padding:10px 2px 2px">知名投资者公开持仓与散户热度 · 生成于 ${esc(d.generated_at || "")} · 仅供研究，不跟单、不进选股评分</p>`;
+  // ARK
+  if (d.ark && d.ark.funds && d.ark.funds.length){
+    const funds = d.ark.funds.map(f => {
+      const top = (f.holdings || []).slice(0, 15).map((h, i) =>
+        `<div class="card"><b>${i + 1}. ${esc(h.ticker || h.company)}</b> ${esc(h.company)}
+         <span style="float:right">${fmt(h.weight)}%</span></div>`).join("");
+      const trades = (f.trades || []).length
+        ? f.trades.map(t => `<div class="card"><span class="${t.kind === "new" || t.kind === "add" ? "up" : "down"}">${kindTxt(t.kind)}</span>
+            <b>${esc(t.ticker || t.company)}</b> ${esc(t.company)}
+            <span style="float:right">${shTxt(t.sharesDelta)} · 权重 ${fmt(t.weightPrev)}%→${fmt(t.weightNow)}%</span></div>`).join("")
+        : `<p class="muted" style="padding:6px 2px">${f.prevDate ? "与上一交易日相比无调仓（申赎漂移过滤后）" : "首日记录持仓，次日构建起出调仓差分"}</p>`;
+      return foldSec("forum-ark-" + f.fund,
+        `石头姐 ARK · ${f.fund} ${esc(f.label || "")}`,
+        `<p class="muted">文件日期 ${esc(f.date)}${f.prevDate ? " · 对比 " + esc(f.prevDate) : ""}${f.stale ? " · 本轮抓取失败，为上一版数据" : ""}</p>
+         <h4>调仓记录（差分重构）</h4>${trades}<h4>持仓 Top15</h4>${top}`,
+        {open: f.fund === "ARKK", summary: f.date});
+    }).join("");
+    html += foldSec("forum-ark", "石头姐 ARK 六只基金 · 每日持仓与调仓",
+      `<p class="muted">${esc(d.ark.note || "")}</p>${funds}`,
+      {open: true, summary: (d.ark.funds[0] || {}).date || ""});
+  } else html += '<p class="muted" style="padding:10px 2px">ARK 数据缺失。</p>';
+  // 13F
+  if (d.f13 && d.f13.people && d.f13.people.length){
+    const people = d.f13.people.map(p => {
+      if (p.status !== "ok")
+        return foldSec("forum-f13-" + p.personId, `${esc(p.nameCn)} · ${esc(p.firm)}`,
+          `<p class="muted">${esc(p.note || "数据缺失")}${p.reportDate ? "（期别 " + esc(p.reportDate) + "）" : ""}</p>`,
+          {summary: "缺失"});
+      const top = (p.top || []).map((h, i) =>
+        `<div class="card"><b>${i + 1}. ${esc(h.ticker || h.name)}</b> ${esc(h.name)}${h.putCall ? " (" + esc(h.putCall) + ")" : ""}
+         <span style="float:right">${fmt(h.weight, 1)}% · $${usdTxt(h.value)}</span></div>`).join("");
+      const changes = (p.changes || []).length
+        ? p.changes.map(c => `<div class="card"><span class="${c.kind === "new" || c.kind === "add" ? "up" : "down"}">${kindTxt(c.kind)}</span>
+            <b>${esc(c.ticker || c.name)}</b> ${esc(c.name)}${c.putCall ? " (" + esc(c.putCall) + ")" : ""}
+            <span style="float:right">${shTxt(c.sharesDelta)}</span></div>`).join("")
+          + (p.changesTotal > p.changes.length ? `<p class="muted" style="padding:6px 2px">共 ${p.changesTotal} 条变动，按金额取前 ${p.changes.length} 条</p>` : "")
+        : '<p class="muted" style="padding:6px 2px">无季度增减数据</p>';
+      return foldSec("forum-f13-" + p.personId, `${esc(p.nameCn)} · ${esc(p.firm)}`,
+        `<p class="muted">${esc(p.blurb || "")}<br>季末 ${esc(p.reportDate || "")} · 申报 ${esc(p.filedDate || "")}（滞后 45 天起）· 总市值 $${usdTxt(p.totalValue)} · ${p.positions} 个持仓${p.stale ? " · 本轮抓取失败，为上一版数据" : ""}${p.note ? "<br>" + esc(p.note) : ""}</p>
+         <h4>季度增减持（对比 ${esc(p.prevReportDate || "上一季")}）</h4>${changes}<h4>持仓 Top15</h4>${top}`,
+        {summary: p.reportDate || ""});
+    }).join("");
+    html += foldSec("forum-f13", "13F 大佬榜 12 位 · 季度持仓与增减",
+      `<p class="muted">${esc(d.f13.note || "")}</p>${people}`,
+      {open: true, summary: "季末快照 · 滞后45天起"});
+  } else html += '<p class="muted" style="padding:10px 2px">13F 数据缺失。</p>';
+  // StockTwits
+  if (d.stocktwits && d.stocktwits.rows && d.stocktwits.rows.length){
+    const rows = d.stocktwits.rows.map(r =>
+      `<div class="card"><b>${r.rank}. ${esc(r.symbol)}</b> ${esc(r.title)}
+       <span style="float:right">关注 ${Number(r.watchers).toLocaleString("en-US")}</span></div>`).join("");
+    html += foldSec("forum-st", "StockTwits 散户热度榜 Top20",
+      `<p class="muted">${esc(d.stocktwits.note || "")}${d.stocktwits.stale ? " 本轮抓取失败，为上一版数据。" : ""}</p>${rows}`,
+      {open: true, summary: (d.stocktwits.rows[0] || {}).symbol || ""});
+  } else html += '<p class="muted" style="padding:10px 2px">StockTwits 数据缺失。</p>';
+  $("#v-forum").innerHTML = html;
+}
+
 function switchView(v){
   document.querySelectorAll(".view").forEach(e => e.classList.remove("on"));
   $("#v-" + v).classList.add("on");
@@ -3088,6 +3166,7 @@ function switchView(v){
   window.scrollTo(0, 0);
   if (v === "intra") loadIntra(false);
   if (v === "etf") loadEtf(false);
+  if (v === "forum") loadForum(false);
   if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
   if (v === "search") setTimeout(() => $("#q").focus(), 50);
 }
