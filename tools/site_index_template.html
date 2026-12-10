@@ -240,7 +240,7 @@
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
 </nav>
-<div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">盘中数据约每 1 分钟更新一次，点上方「刷新数据」获取最新发布数据</div></div>
+<div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新数据」立即拉取最新发布数据</div></div>
 <script>
 "use strict";
 let D = null, bySym = {}, cur = null, curData = null;
@@ -346,6 +346,62 @@ async function loadLiveOverlay(){
     const s = await getIntra();
     if (s) applyLive(s);
   } catch (e) { /* 快照缺失时不覆盖，维持日构建口径 */ }
+}
+/* ---------- 全站快照轮询（与工作台「踏平纳指」同口径） ----------
+   时段判定与工作台 etPhaseNow 一致：美东工作日 09:30–16:00 为 live、
+   04:00–20:00 为 extended，其余（含周末）为 closed。交易时段每 60 秒
+   （快照班次节奏）拉一班 intraday.json：新班到达才动作——同一份快照
+   同时覆盖页首指数条 / 总览榜单 / 盘中页 / 搜索结果 / 详情报价头，
+   列表价 = 详情价 = 同一 generated_at（asOf），不许列表旧价、详情
+   新价并存。休市停刷，刷新说明改标「收盘定版」。夜盘免费源无覆盖：
+   session_boards.overnight 恒 available=false，页面只标暂无，不编造。 */
+function etPhaseNow(){
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date());
+    const wd = (parts.find(p => p.type === "weekday") || {}).value || "";
+    const mins = (+((parts.find(p => p.type === "hour") || {}).value || 0)) * 60
+               + (+((parts.find(p => p.type === "minute") || {}).value || 0));
+    if (wd === "Sat" || wd === "Sun") return "closed";
+    if (mins >= 570 && mins < 960) return "live";
+    if (mins >= 240 && mins < 1200) return "extended";
+    return "closed";
+  } catch (e) { return "extended"; }
+}
+let listPollT = null, listSnapAt = "";
+function updRefreshNote(){
+  const el = document.getElementById("refreshNote");
+  if (!el) return;
+  el.textContent = etPhaseNow() === "closed"
+    ? "休市 · 收盘定版：列表与详情同为最近一班快照，轮询已停；点上方「刷新数据」可手动核对"
+    : "交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新数据」立即拉取最新发布数据";
+}
+async function listPollTick(){
+  updRefreshNote();
+  if (etPhaseNow() === "closed") return; // 休市停刷（收盘定版）
+  try {
+    const r = await fetch("intraday.json", {cache: "no-store"});
+    if (!r.ok) return;
+    const s = await r.json();
+    if (!s || (s.generated_at || "") === listSnapAt) return; // 同一班不重复渲染
+    listSnapAt = s.generated_at || "";
+    INTRA = s; intraPromise = Promise.resolve(s);
+    try { applyLive(s); } catch (e) { console.error("listpoll-live", e); }
+    const view = curViewName();
+    if (view === "home") {
+      try { renderHomeBoards(); } catch (e) { console.error("listpoll-boards", e); }
+      try { renderHomeNews(); } catch (e) { console.error("listpoll-news", e); }
+    } else if (view === "intra") {
+      try { loadIntra(true); } catch (e) { console.error("listpoll-intra", e); }
+    } else if (view === "search") {
+      try { doSearch(); } catch (e) { console.error("listpoll-search", e); }
+    }
+  } catch (e) { /* 单班失败静默，下一班再试 */ }
+}
+function startListPoll(){
+  if (listPollT) return;
+  listSnapAt = (INTRA && INTRA.generated_at) || "";
+  updRefreshNote();
+  listPollT = setInterval(listPollTick, 60000);
 }
 function applyDetailLive(){
   if (!cur || !LIVEQ || !LIVEQ[cur]) return;
@@ -1950,12 +2006,15 @@ function syncTfSubs(i){
 function updChartMeta(){
   const el = $("#chartMeta");
   if (!el) return;
+  const qqNote = etPhaseNow() === "live" ? "报价头约 5 秒更新（腾讯行情）"
+    : etPhaseNow() === "closed" ? "休市 · 收盘定版，报价头每 5 分钟心跳核对"
+    : "报价头盘前/盘后每 5 分钟心跳更新（腾讯行情）";
   if (chartMode === "TF") {
-    if (tfState === "live") el.textContent = `${LIVE_META.sess || "盘中"} · 分时数据 ${LIVE_META.at || "—"} · 分钟线约 1 分钟自动更新 · 报价头约 5 秒更新（腾讯行情）`;
-    else if (tfState === "fallback") el.textContent = "分时为日构建口径（盘中快照未覆盖本股）· 报价头约 5 秒更新（腾讯行情）";
-    else el.textContent = "分时数据缺失 · 报价头约 5 秒更新（腾讯行情）";
+    if (tfState === "live") el.textContent = `${LIVE_META.sess || "盘中"} · 分时数据 ${LIVE_META.at || "—"} · 分钟线约 1 分钟自动更新 · ${qqNote}`;
+    else if (tfState === "fallback") el.textContent = `分时为日构建口径（盘中快照未覆盖本股）· ${qqNote}`;
+    else el.textContent = `分时数据缺失 · ${qqNote}`;
   } else {
-    el.textContent = `K 线为收盘口径（数据日期 ${curData ? curData.date : "—"}）· 报价头约 5 秒更新（腾讯行情）`;
+    el.textContent = `K 线为收盘口径（数据日期 ${curData ? curData.date : "—"}）· ${qqNote}`;
   }
 }
 /* ---------- 详情页自动刷新（双节奏） ----------
@@ -1963,6 +2022,7 @@ function updChartMeta(){
    腾讯行情自带时间；连续失败自动回退盘中快照口径并改标注，绝不假装）。
    分时 / 分钟线：盘中快照约 1 分钟一班，前端同节奏轮询 intraday.json。 */
 let detailSeq = 0, snapPollT = null, qqPollT = null, qqMode = false, qqFails = 0, lastSnapAt = "";
+let lastSnapFetch = 0, lastQqFetch = 0;
 function stopDetailPolls(){
   if (snapPollT) { clearInterval(snapPollT); snapPollT = null; }
   if (qqPollT) { clearInterval(qqPollT); qqPollT = null; }
@@ -1980,8 +2040,14 @@ function startDetailPolls(ticker){
   qqMode = false; qqFails = 0;
   lastSnapAt = (INTRA && INTRA.generated_at) || "";
   const seq = ++detailSeq;
+  lastSnapFetch = 0; lastQqFetch = 0;
   snapPollT = setInterval(async () => {
     if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
+    // 休市心跳（与工作台同口径）：closed 时段快照轮询降为 5 分钟一班，
+    // 分时停在最后生成时间（收盘定版），不空转假装实时。
+    const nowMs = Date.now();
+    if (etPhaseNow() === "closed" && nowMs - lastSnapFetch < 300000) return;
+    lastSnapFetch = nowMs;
     try {
       const r = await fetch("intraday.json", { cache: "no-store" });
       if (!r.ok) return;
@@ -2000,6 +2066,11 @@ function startDetailPolls(ticker){
   }, 60000);
   const tickQQ = async () => {
     if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
+    // 报价头 5 秒节奏只在常规时段（live）；盘前/盘后/休市降为 5 分钟
+    // 心跳（与工作台同口径），标注随腾讯行情自带时间走，不假装秒级。
+    const nowMs = Date.now();
+    if (etPhaseNow() !== "live" && nowMs - lastQqFetch < 300000) return;
+    lastQqFetch = nowMs;
     try {
       const r = await fetch("https://qt.gtimg.cn/q=us" + ticker, { cache: "no-store" });
       if (!r.ok) throw new Error("http " + r.status);
@@ -2016,7 +2087,7 @@ function startDetailPolls(ticker){
       setCell("dOpen", f[5]); setCell("dHigh", f[33]); setCell("dLow", f[34]);
       const volEl = $("#dVol");
       if (volEl && f[6] && isFinite(parseFloat(f[6]))) volEl.textContent = volTxt(parseFloat(f[6]));
-      if (nEl) nEl.textContent = `腾讯行情价（${f[30] || "—"} ET · 约 5 秒自动更新）· 下方分析为最近收盘数据`;
+      if (nEl) nEl.textContent = `腾讯行情价（${f[30] || "—"} ET · ${etPhaseNow() === "live" ? "约 5 秒自动更新" : "非盘中时段每 5 分钟心跳更新"}）· 下方分析为最近收盘数据`;
     } catch (e) {
       qqFails++;
       if (qqFails === 3 && qqMode) {
@@ -2686,6 +2757,7 @@ fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); 
   try { renderHome(); } catch (e) { console.error("home", e); $("#v-home").innerHTML = '<p class="muted" style="padding:16px 2px">榜单数据缺失</p>'; }
   try { renderFoot(); } catch (e) { console.error("foot", e); }
   switchView("home");
+  try { startListPoll(); } catch (e) { console.error("listpoll-start", e); }
 }).catch(e => {
   console.error("index.json", e);
   $("#v-home").classList.add("on");
