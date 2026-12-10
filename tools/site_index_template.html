@@ -25,6 +25,21 @@
   .idx .pr{font-size:15px; font-weight:600; margin:1px 0}
   main{padding:10px}
   .view{display:none} .view.on{display:block}
+  /* 折叠区块（对齐工作台 CollapsiblePanel：标题行常驻 + 展开/收起，
+     收起时只留标题与一句关键结论，消灭一页长滑） */
+  .fold{margin:0 0 8px}
+  .fold-h{display:flex;align-items:center;gap:8px;width:100%;text-align:left;
+    background:var(--card);border:1px solid var(--line);border-radius:10px;
+    padding:10px 12px;cursor:pointer;color:var(--txt);font-size:15px;font-weight:700}
+  .fold-h .ft{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fold-h .fs{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-size:11px;font-weight:400;color:var(--sub);text-align:right}
+  .fold-h .fx{flex:0 0 auto;font-size:11px;font-weight:400;color:var(--gold)}
+  .fold-b{margin-top:6px}
+  .fold.closed .fold-b{display:none}
+  .foldctl{display:flex;justify-content:flex-end;gap:14px;margin:2px 2px 8px;
+    font-size:12px;color:var(--gold)}
+  .foldctl span{cursor:pointer;padding:2px 0}
   h2.sec{font-size:15px; margin:14px 2px 8px}
   .card{background:var(--card); border:1px solid var(--line); border-radius:10px;
     padding:10px 12px; margin-bottom:8px; display:flex; align-items:center; gap:10px}
@@ -258,6 +273,57 @@ const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿"
 const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const usdTxt = v => v == null ? "—" : (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + "M" : (Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + "K" : fmt(v, 0)));
 
+/* ---------- 折叠区块（与工作台同口径：默认只开关键块，其余收起留摘要；
+   开合状态 localStorage 记忆，刷新/轮询重渲染不丢） ---------- */
+function foldOpen(key, dflt){
+  try { const v = localStorage.getItem("usFold:" + key);
+    if (v === "1") return true; if (v === "0") return false; } catch (e) {}
+  return !!dflt;
+}
+function foldSec(key, title, body, opts){
+  opts = opts || {};
+  const open = foldOpen(key, opts.open);
+  return `<div class="fold${open ? "" : " closed"}" data-fold="${key}">
+    <button type="button" class="fold-h" aria-expanded="${open}" onclick="toggleFold(this)">
+      <span class="ft">${title}</span>
+      ${opts.summary ? `<span class="fs">${opts.summary}</span>` : '<span class="fs"></span>'}
+      <span class="fx">${open ? "收起 ▴" : "展开 ▾"}</span></button>
+    <div class="fold-b">${body}</div></div>`;
+}
+/* 详情页 .box 块包装：去掉块内重复的 h3 标题，标题进折叠头 */
+function foldBlock(key, title, blockHtml, opts){
+  if (!blockHtml) return "";
+  const body = blockHtml.replace(/<h3>[\s\S]*?<\/h3>/, "");
+  return foldSec(key, title, body, opts);
+}
+function toggleFold(btn){
+  const f = btn.closest(".fold"); if (!f) return;
+  const open = f.classList.toggle("closed") === false;
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+  const fx = btn.querySelector(".fx"); if (fx) fx.textContent = open ? "收起 ▴" : "展开 ▾";
+  try { localStorage.setItem("usFold:" + f.dataset.fold, open ? "1" : "0"); } catch (e) {}
+  if (open) foldOpened(f);
+}
+/* 展开后补画依赖宽度的 canvas（收起状态下 clientWidth=0 画不出来） */
+function foldOpened(f){
+  try {
+    if (f.querySelector("#heatBox") && typeof MKT !== "undefined" && MKT) renderHeat(MKT);
+    else if (f.querySelector("#fgHist") && typeof MKT !== "undefined" && MKT) renderFg(MKT);
+  } catch (e) { console.error("fold-open", e); }
+}
+function setAllFolds(open){
+  const v = document.querySelector(".view.on"); if (!v) return;
+  v.querySelectorAll(".fold").forEach(f => {
+    f.classList.toggle("closed", !open);
+    const b = f.querySelector(".fold-h");
+    if (b) { b.setAttribute("aria-expanded", open ? "true" : "false");
+      const fx = b.querySelector(".fx"); if (fx) fx.textContent = open ? "收起 ▴" : "展开 ▾"; }
+    try { localStorage.setItem("usFold:" + f.dataset.fold, open ? "1" : "0"); } catch (e) {}
+    if (open) foldOpened(f);
+  });
+}
+const foldCtl = `<div class="foldctl"><span onclick="setAllFolds(true)">全部展开</span><span onclick="setAllFolds(false)">全部收起</span></div>`;
+
 /* 全站刷新 cache-bust：refreshAll 进行期间给相对数据请求统一加 v= 参数，
    绕开浏览器/CDN 缓存、拿到最新已发布数据；平时 BUST 为空，行为不变。 */
 let BUST = "";
@@ -441,17 +507,25 @@ function entryCard(e, rank){
   </div>`;
 }
 
+let homeTopAll = false;
+function paintHomeTop(){
+  const el = $("#homeTopList"); if (!el) return;
+  const rows = (D.top || []).slice(0, homeTopAll ? 20 : 10);
+  el.innerHTML = rows.map((s, i) => entryCard(bySym[s], i + 1)).join("") +
+    ((D.top || []).length > 10
+      ? `<button class="chipbtn" style="width:100%;padding:10px" onclick="homeTopAll=!homeTopAll;paintHomeTop()">${homeTopAll ? "收起，只看前 10" : "展开全部 Top 20"}</button>` : "");
+}
 function renderHome(){
   $("#v-home").innerHTML =
-    `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。评分榜为最近收盘评分；卡片现价为盘中快照价（标「盘中价」，快照到达后自动覆盖）。</p>` +
+    `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。评分榜为最近收盘评分；卡片现价为盘中快照价（标「盘中价」，快照到达后自动覆盖）。</p>` + foldCtl +
     `<div id="mktMacro"><p class="muted" style="margin-top:10px">宏观数据加载中…</p></div>` +
     `<div id="mktNews"></div>` +
     `<div id="mktFg"></div>` +
     `<div id="mktHeat"></div>` +
     `<div id="mktGex"></div>` +
     `<div id="mktBoards"></div>` +
-    `<h2 class="sec">综合评分榜 Top 20</h2>` +
-    (D.top || []).slice(0, 20).map((s, i) => entryCard(bySym[s], i + 1)).join("");
+    foldSec("home-top", "综合评分榜 Top 20", '<div id="homeTopList"></div>', {open: true});
+  paintHomeTop();
   loadMarket();
   loadHomeExtras();
 }
@@ -538,7 +612,7 @@ async function renderHomeNews(){
   const paint = () => {
     const box = $("#mktNews"); if (!box) return;
     const n = hot[newsRotIdx % hot.length];
-    box.innerHTML = `<h2 class="sec">重要新闻 · 高重要度轮换（${hot.length} 条）</h2>
+    box.innerHTML = foldSec("home-news", `重要新闻 · 高重要度轮换（${hot.length} 条）`, `
       <div class="box" style="padding:10px 12px">
         <div style="font-size:11px;margin-bottom:3px"><span class="tag" style="margin-left:0;background:${n.kind === "公告" ? "#274b3a" : "#2b3a55"};color:${n.kind === "公告" ? "#7fd8a8" : "#9db8e8"}">${n.kind || "媒体"}</span>
         ${n.imp_tag ? `<span class="tag" style="background:#5a4510;color:#ffd75e">${esc(n.imp_tag)}</span>` : ""}
@@ -546,7 +620,7 @@ async function renderHomeNews(){
         <span class="muted">${esc(n.source || "")} · ${esc(n.time || "")}</span></div>
         <div style="line-height:1.45">${newsTitleHtml(n)}</div>${newsSnippetHtml(n)}
         <div class="muted" style="margin-top:5px">${(newsRotIdx % hot.length) + 1}/${hot.length} · 只轮换高重要度（池内公司 8-K 公告 + 命中重大/利好关键词的媒体新闻），低重要度不进轮换；全部新闻见「盘中」页</div>
-      </div>`;
+      </div>`, {open: true});
   };
   paint();
   if (newsRotT) clearInterval(newsRotT);
@@ -565,8 +639,8 @@ async function renderHomeBoards(){
   const to = (s && s.top_turnover || []).slice(0, 20);
   if (!amt.length && !to.length) { el.innerHTML = ""; return; }
   el.innerHTML =
-    (amt.length ? `<h2 class="sec">资金榜 · 成交额 Top 20（盘中快照）</h2>` + amt.map((x, i) => intraCard(x, i, "amt")).join("") : "") +
-    (to.length ? `<h2 class="sec">换手榜 · 换手率 Top 20（盘中快照）</h2>` + to.map((x, i) => intraCard(x, i, "to")).join("") : "") +
+    (amt.length ? foldSec("home-amt", "资金榜 · 成交额 Top 20（盘中快照）", amt.map((x, i) => intraCard(x, i, "amt")).join("")) : "") +
+    (to.length ? foldSec("home-to", "换手榜 · 换手率 Top 20（盘中快照）", to.map((x, i) => intraCard(x, i, "to")).join("")) : "") +
     `<p class="muted" style="margin:4px 2px 0">盘中快照口径（${esc((s && s.generated_at) || "")}）；换手率 = 成交量 ÷ 总股本，总股本由总市值 ÷ 现价推导（腾讯行情口径）。</p>`;
 }
 /* ---------- 期权墙总览（gex.json：CBOE 延迟链自算 GEX） ---------- */
@@ -592,7 +666,7 @@ async function renderGex(){
   try { g = await getGex(); } catch (e) { /* gex.json 缺失时降级 */ }
   const rows = g && g.covered;
   if (!rows || !rows.length) {
-    el.innerHTML = `<h2 class="sec">期权墙 · GEX 总览</h2><div class="box"><div class="muted">期权墙数据缺失（CBOE 数据源暂不可达）。</div></div>`;
+    el.innerHTML = foldSec("home-gex", "期权墙 · GEX 总览", `<div class="box"><div class="muted">期权墙数据缺失（CBOE 数据源暂不可达）。</div></div>`, {summary: "数据缺失"});
     return;
   }
   const body = rows.map(x => `<div class="card" onclick="openDetail('${x.c}')">
@@ -600,15 +674,15 @@ async function renderGex(){
     <div class="cd">Call 墙 <b style="color:var(--up)">${fmt(x.call_wall)}</b> · Put 墙 <b style="color:var(--down)">${fmt(x.put_wall)}</b> · 翻转点 ${x.flip != null ? fmt(x.flip) : "—"} · P/C OI ${x.pc_ratio ?? "—"}</div></div>
     <div class="price"><div class="p ${x.net_gex >= 0 ? "up" : "down"}" style="font-size:15px">${gexUsd(x.net_gex)}</div><div class="chg" style="color:var(--sub)">净 GEX / 1% · ${x.regime === "positive" ? "正 Gamma" : "负 Gamma"}</div></div>
   </div>`).join("");
-  el.innerHTML = `<h2 class="sec">期权墙 · GEX 总览（${rows.length} 只）</h2>${body}
-    <p class="muted" style="margin:4px 2px 0">CBOE 延迟数据 · 模型估算，非实时。净 GEX = 做市商 Gamma 敞口估算（每 1% 波动美元数，朴素符号假设 Call+ / Put−）；正 Gamma 区做市商对冲倾向压波动，负 Gamma 区倾向放大波动。点任意一行看该标的期权墙明细。</p>`;
+  el.innerHTML = foldSec("home-gex", `期权墙 · GEX 总览（${rows.length} 只）`, body +
+    `<p class="muted" style="margin:4px 2px 0">CBOE 延迟数据 · 模型估算，非实时。净 GEX = 做市商 Gamma 敞口估算（每 1% 波动美元数，朴素符号假设 Call+ / Put−）；正 Gamma 区做市商对冲倾向压波动，负 Gamma 区倾向放大波动。点任意一行看该标的期权墙明细。</p>`);
 }
 
 function renderMacro(mk, checkedAt){
   const el = $("#mktMacro"); if (!el) return;
   const items = mk && mk.macro && mk.macro.items;
   if (!items || !items.length) {
-    el.innerHTML = `<h2 class="sec">宏观数据</h2><div class="box"><div class="muted">宏观数据缺失（数据源暂不可达）。</div></div>`;
+    el.innerHTML = foldSec("home-macro", "宏观数据", `<div class="box"><div class="muted">宏观数据缺失（数据源暂不可达）。</div></div>`, {open: true, summary: "数据缺失"});
     return;
   }
   const rows = items.map(it => {
@@ -621,15 +695,15 @@ function renderMacro(mk, checkedAt){
       <span class="val"><b>${it.value_txt}${esc(it.unit || "")}</b>${dHtml}
       <span class="muted" style="font-size:11px"> · ${esc(it.date || "")} · ${esc(it.source || "")}</span></span></div>`;
   }).join("");
-  el.innerHTML = `<h2 class="sec">宏观数据（官方源）</h2><div class="box">${rows}
-    <div class="muted" style="margin-top:4px">${esc((mk.macro || {}).note || "")}。日期为各序列自身最新一期${checkedAt ? `；本区随盘中快照复检，最近复检 ${esc(checkedAt)}` : "（日构建口径）"}。</div></div>`;
+  el.innerHTML = foldSec("home-macro", "宏观数据（官方源）", `<div class="box">${rows}
+    <div class="muted" style="margin-top:4px">${esc((mk.macro || {}).note || "")}。日期为各序列自身最新一期${checkedAt ? `；本区随盘中快照复检，最近复检 ${esc(checkedAt)}` : "（日构建口径）"}。</div></div>`, {open: true});
 }
 const fgColor = v => v == null ? "#8b96a5" : v <= 24 ? "#ef5350" : v <= 44 ? "#ff8a65" : v <= 55 ? "#f0b90b" : v <= 74 ? "#7fd8a8" : "#2ebd85";
 function renderFg(mk){
   const el = $("#mktFg"); if (!el) return;
   const fg = mk && mk.fear_greed;
   if (!fg || fg.score == null) {
-    el.innerHTML = `<h2 class="sec">恐慌贪婪指数（自研）</h2><div class="box"><div class="muted">恐慌贪婪数据缺失（因子数据源暂不可达）。</div></div>`;
+    el.innerHTML = foldSec("home-fg", "恐慌贪婪指数（自研）", `<div class="box"><div class="muted">恐慌贪婪数据缺失（因子数据源暂不可达）。</div></div>`, {summary: "数据缺失"});
     return;
   }
   const frows = (fg.factors || []).map(f => `
@@ -637,7 +711,7 @@ function renderFg(mk){
     <span class="val">${f.available ? `<b style="color:${fgColor(f.score)}">${f.score}</b>` : '<span class="muted">缺失</span>'}</span></div>
     <div class="muted" style="font-size:11px;margin:-1px 0 3px">${esc(f.value || "")} · ${esc(f.source || "")}</div>`).join("");
   const hist = (fg.history || []).filter(h => h.v != null);
-  el.innerHTML = `<h2 class="sec">恐慌贪婪指数（自研 · 非 CNN）</h2><div class="box">
+  el.innerHTML = foldSec("home-fg", "恐慌贪婪指数（自研 · 非 CNN）", `<div class="box">
     <div class="bigscore"><div class="n" style="color:${fgColor(fg.score)}">${fg.score}</div>
       <div class="grow" style="flex:1"><div class="lean" style="color:${fgColor(fg.score)}">${esc(fg.band || "")}</div>
       <div class="muted">日值 · 交易日 ${esc(mk.trade_date || "")} · 生成 ${esc(mk.generated_at || "")}</div></div></div>
@@ -647,7 +721,8 @@ function renderFg(mk){
     ${hist.length >= 2 ? `<div style="margin-top:8px"><canvas id="fgHist" style="width:100%;height:34px"></canvas>
       <div class="muted" style="font-size:11px">近 ${hist.length} 个交易日分值走势（每日构建留存）</div></div>` : ""}
     <div style="margin-top:8px">${frows}</div>
-    <div class="muted" style="margin-top:6px">${esc(fg.method || "")}。${esc(fg.not_cnn || "")}</div></div>`;
+    <div class="muted" style="margin-top:6px">${esc(fg.method || "")}。${esc(fg.not_cnn || "")}</div></div>`,
+    {summary: `${fg.score} · ${esc(fg.band || "")}`});
   if (hist.length >= 2) {
     const cv = $("#fgHist");
     if (cv) spark(cv, hist.map(h => h.v), fgColor(fg.score));
@@ -704,12 +779,12 @@ function renderHeat(mk){
   const hm = mk && mk.heatmap;
   const rows = hm && (hm.rows || []).filter(r => r.size > 0);
   if (!rows || !rows.length) {
-    el.innerHTML = `<h2 class="sec">市值热力图</h2><div class="box"><div class="muted">热力图数据缺失。</div></div>`;
+    el.innerHTML = foldSec("home-heat", "市值热力图", `<div class="box"><div class="muted">热力图数据缺失。</div></div>`, {summary: "数据缺失"});
     return;
   }
-  el.innerHTML = `<h2 class="sec">市值热力图（Finviz 式）</h2>
+  el.innerHTML = foldSec("home-heat", "市值热力图（Finviz 式）", `
     <div class="heat" id="heatBox"></div>
-    <p class="muted" style="margin-top:6px">${esc(hm.size_note || "")}；颜色绿涨红跌、越深涨跌幅越大（±5% 封顶）。${esc(hm.sample_note || "")}。点任意块看个股详情。</p>`;
+    <p class="muted" style="margin-top:6px">${esc(hm.size_note || "")}；颜色绿涨红跌、越深涨跌幅越大（±5% 封顶）。${esc(hm.sample_note || "")}。点任意块看个股详情。</p>`);
   const box = $("#heatBox");
   const W = box.clientWidth || 360, H = box.clientHeight || 480;
   const bySec = {};
@@ -802,7 +877,7 @@ async function loadIntra(force){
     const sessHtml = sess ? `<div id="sessSeg"></div>
       <p class="muted" style="margin:0 2px 8px">当前时段：<b style="color:var(--gold)">${sess.name}</b>${sess.start_et ? `（${sess.start_et}–${sess.end_et} ET）` : ""} · 美东 ${sess.now_et || "—"} · ${sess.now_bj || ""}${sess.note ? `<br><span style="color:#ffd75e">${sess.note}</span>` : ""}</p>` : "";
     // —— 市场新闻流（news 段缺失时整段跳过） ——
-    const newsHtml = s.news ? `<h2 class="sec">市场新闻 · 利好 ${s.news.bullish_count ?? 0} 条</h2>` +
+    const newsHtml = s.news ? foldSec("intra-news", `市场新闻 · 利好 ${s.news.bullish_count ?? 0} 条`, "" +
       ((s.news.items || []).length ? s.news.items.map(n =>
         `<div class="box" style="padding:9px 12px;margin-bottom:6px">
           <div style="font-size:11px;margin-bottom:3px"><span class="tag" style="margin-left:0;background:${n.kind === "公告" ? "#274b3a" : "#2b3a55"};color:${n.kind === "公告" ? "#7fd8a8" : "#9db8e8"}">${n.kind || "媒体"}</span>
@@ -811,7 +886,7 @@ async function loadIntra(force){
           <div style="line-height:1.45">${newsTitleHtml(n)}</div>${newsSnippetHtml(n)}
         </div>`).join("")
       : '<p class="muted">暂无新闻（数据源暂缺）</p>') +
-      `<p class="muted">${esc(s.news.note || "")}</p>` : "";
+      `<p class="muted">${esc(s.news.note || "")}</p>`, {summary: `共 ${(s.news.items || []).length} 条`}) : "";
     // —— 分时信号榜（tf_boards 缺失时整段跳过） ——
     const tb = s.tf_boards || {};
     const tfCard = (x, i, extra) => `<div class="card" onclick="openDetail('${x.c}')">
@@ -822,8 +897,10 @@ async function loadIntra(force){
     const tfList = (rows, extraFn) => rows && rows.length
       ? rows.map((x, i) => tfCard(x, i, extraFn ? extraFn(x) : "")).join("")
       : '<p class="muted">暂无</p>';
+    let tfSecN = 0;
     const tfSec = (title, rows, extraFn) => rows && rows.length
-      ? `<h2 class="sec">${title}</h2>${tfList(rows, extraFn)}` : "";
+      ? foldSec("intra-tf" + (tfSecN++), title, tfList(rows, extraFn),
+          {open: tfSecN === 1, summary: `${rows.length} 只`}) : "";
     const tfHtml = (tb.orb_up || tb.strong5 || tb.resonance || tb.resonance_down ||
                     tb.vwap_dev || tb.rsi_ext || tb.fvg_open || tb.ema9_pos) ? `
       ${tfSec("分时信号 · 多周期共振（五档趋势向上数）", tb.resonance, x => ` · 共振 ${x.res ?? "—"}/5 档向上 · ORB ${x.orb || "—"}`)}
@@ -838,6 +915,7 @@ async function loadIntra(force){
     $("#v-intra").innerHTML = `
       <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 更新于 ${s.generated_at || "—"}${s.generated_at_bj ? `（${s.generated_at_bj}）` : ""}
       · 个股详情顶部现价为盘中快照价（标注时段），分析为最近收盘数据</p>
+      ${foldCtl}
       ${fgLine}
       ${sessHtml}
       <div class="grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:8px">
@@ -892,15 +970,15 @@ function renderSessBoards(){
   const segName = ((s.session || {}).segments || []).find(g => g.key === curSess);
   const label = segName ? segName.name : curSess;
   if (!sb || !sb.available) {
-    el.innerHTML = `<h2 class="sec">${label}榜单</h2><div class="box"><div class="muted">${esc((sb && sb.note) || "该时段暂无数据（缺失）")}</div></div>`;
+    el.innerHTML = foldSec("intra-sess", `${label}榜单`, `<div class="box"><div class="muted">${esc((sb && sb.note) || "该时段暂无数据（缺失）")}</div></div>`, {open: true, summary: "暂无数据"});
     return;
   }
-  el.innerHTML = `
-    <h2 class="sec">${label} · 涨幅榜 Top 20</h2>${list(sb.gainers, "pct")}
-    <h2 class="sec">${label} · 成交额榜 Top 50</h2>${list(sb.amount, "amt")}
-    <h2 class="sec">${label} · 成交量榜 Top 30</h2>${list(sb.volume, "vol")}
-    <h2 class="sec">${label} · 跌幅榜 Top 20</h2>${list(sb.losers, "pct")}
-    ${sb.note ? `<p class="muted" style="margin:4px 2px 0">${esc(sb.note)}</p>` : ""}`;
+  el.innerHTML =
+    foldSec("intra-gainers", `${label} · 涨幅榜 Top 20`, list(sb.gainers, "pct"), {open: true}) +
+    foldSec("intra-amount", `${label} · 成交额榜 Top 50`, list(sb.amount, "amt")) +
+    foldSec("intra-volume", `${label} · 成交量榜 Top 30`, list(sb.volume, "vol")) +
+    foldSec("intra-losers", `${label} · 跌幅榜 Top 20`, list(sb.losers, "pct")) +
+    (sb.note ? `<p class="muted" style="margin:4px 2px 0">${esc(sb.note)}</p>` : "");
 }
 
 let searchTimer = null;
@@ -2015,6 +2093,7 @@ function renderDetailInner(){
       <span class="chg ${cls(s.chg)}" style="font-size:15px" id="dChg">${sgn(s.chg)}</span>
       <span class="lean" style="color:${scoreColor(sc.c)}">${sc.lean}</span></div>
     <div class="muted" id="dLive" style="margin:0 2px 8px"></div>
+    ${foldCtl}
     <div class="grid">
       <div class="cell"><div class="k">今开</div><div class="v" id="dOpen">${fmt(s.open)}</div></div>
       <div class="cell"><div class="k">最高</div><div class="v up" id="dHigh">${fmt(s.high)}</div></div>
@@ -2091,20 +2170,21 @@ function renderDetailInner(){
       <div class="kv"><span class="k">止损参考</span><span class="val">${fmt(s.lvl.stop)}</span></div>
       <div class="kv"><span class="k">目标参考</span><span class="val">${fmt(s.lvl.target)}</span></div>
       ${sups}${ress}</div>
-    <div class="box"><h3>信号与策略</h3>
+    ${foldSec("d-strat", "信号与策略", `<div class="box">
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
-      <div class="muted" style="margin:8px 0 2px">策略状态（美股原生策略集＋A股条件移植 · 逐条最近触发状态；移植条件收在「更多条件」里）</div>${stratRows}</div>
-    ${smcBlock}
-    <div class="box"><h3>分时分析（多周期）</h3><div id="tfbox"><p class="muted">加载盘中分时数据…</p></div></div>
-    ${chipsBlock}
-    ${vpBlock}
-    ${fibBlock}
-    ${fvgBlock}
-    ${insiderBlock}
-    ${shortBlock}
-    ${newsBlock}
-    ${gexBlock}
-    <div class="box"><h3>指标状态</h3>${inds}${indsNote}</div>`;
+      <div class="muted" style="margin:8px 0 2px">策略状态（美股原生策略集＋A股条件移植 · 逐条最近触发状态；移植条件收在「更多条件」里）</div>${stratRows}</div>`,
+      {summary: `形态 多 ${s.pat_bull} / 空 ${s.pat_bear}`})}
+    ${foldBlock("d-smc", "市场结构（SMC）与趋势", smcBlock)}
+    ${foldSec("d-tf", "分时分析（多周期）", `<div class="box"><div id="tfbox"><p class="muted">加载盘中分时数据…</p></div></div>`)}
+    ${foldBlock("d-chips", "筹码峰 · 换手衰减成本分布", chipsBlock)}
+    ${foldBlock("d-vp", "量价分布 Volume Profile", vpBlock)}
+    ${foldBlock("d-fib", "斐波那契与背离 · 枢轴 / 锚定 VWAP", fibBlock)}
+    ${foldBlock("d-fvg", "FVG 公允价值缺口", fvgBlock)}
+    ${foldBlock("d-insider", "内部人交易（SEC Form 4 · 近 30 天）", insiderBlock)}
+    ${foldBlock("d-short", "做空成交量（FINRA Reg SHO）", shortBlock)}
+    ${foldBlock("d-news", "新闻与公告（SEC 8-K · 近 30 天）", newsBlock)}
+    ${foldBlock("d-gex", "期权墙（GEX · Gamma 敞口）", gexBlock)}
+    ${foldSec("d-inds", "指标状态", `<div class="box">${inds}${indsNote}</div>`, {summary: `${s.inds.length} 项`})}`;
   const cv = $("#kcv");
   const ak0 = activeK();
   if (cv && ak0) {
@@ -2918,7 +2998,7 @@ async function loadTfBox(ticker){
 
 /* ---------- ETF 专栏（全市场，与个股池严格分开） ---------- */
 const etfState = { data: null, cat: "all", q: "", sort: "amt", shown: 0, lastRows: [] };
-const ETF_PAGE = 120;
+const ETF_PAGE = 30;
 async function loadEtf(force){
   if (etfState.data && !force) { etfRender(); return; }
   try {
@@ -2958,11 +3038,12 @@ function etfRender(){
   etfState.shown = ETF_PAGE;
   const cats = [["all", "全部"], ["plain", "普通"], ["lev", "杠杆做多"], ["inv", "反向做空"]];
   $("#v-etf").innerHTML =
-    `<div class="box"><h3>美股 ETF 全市场（${d.list_count} 只）</h3>
+    foldSec("etf-intro", `美股 ETF 全市场（${d.list_count} 只）`, `<div class="box">
      <div class="kv"><span class="k">清单来源</span><span class="val">${esc(d.list_source || "缺失")}</span></div>
      <div class="kv"><span class="k">行情覆盖</span><span class="val">${d.quote_count} 只 · 更新 ${esc(d.generated_at_bj || "")}</span></div>
      <div class="kv"><span class="k">分类构成</span><span class="val">普通 ${(d.cats || {}).plain ?? "—"} · 杠杆做多 ${(d.cats || {}).lev ?? "—"} · 反向做空 ${(d.cats || {}).inv ?? "—"}</span></div>
-     <p class="muted" style="margin:6px 0 0">${esc(d.caliber || "")}。${esc(d.note || "")}。带「详情 ›」的为成交额 Top 30，可点开看 K线十字线 / SMC / 量价分布 / 指标 / 策略全套（PEAD、内部人、做空等不适用项按缺失呈现）；其余标的展示行情与近 60 日迷你走势（日构建口径）。</p></div>` +
+     <p class="muted" style="margin:6px 0 0">${esc(d.caliber || "")}。${esc(d.note || "")}。带「详情 ›」的为成交额 Top 30，可点开看 K线十字线 / SMC / 量价分布 / 指标 / 策略全套（PEAD、内部人、做空等不适用项按缺失呈现）；其余标的展示行情与近 60 日迷你走势（日构建口径）。</p></div>`,
+     {summary: `行情覆盖 ${d.quote_count} 只 · 更新 ${esc(d.generated_at_bj || "")}`}) +
     `<div class="chips">${cats.map(([k, t]) => `<button class="chipbtn${etfState.cat === k ? " on" : ""}" data-cat="${k}" onclick="etfSetCat('${k}')">${t}</button>`).join("")}</div>` +
     `<div style="display:flex;gap:8px;margin-bottom:8px">
        <input id="etfQ" type="search" placeholder="搜 ETF 代码/名称，如 SQQQ" autocomplete="off"
