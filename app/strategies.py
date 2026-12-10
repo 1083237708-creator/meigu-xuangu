@@ -1156,6 +1156,12 @@ def run_strategies(df: pd.DataFrame, us_ind: dict | None = None,
     except Exception as e:  # noqa: BLE001
         results.append({"name": "A股条件移植组", "hit": False, "caliber": "日线",
                         "state": f"计算失败: {e}", "values": {}, "desc": "", "logic": ""})
+    # hit 归一化：部分策略的比较结果是 numpy.bool_，json 无法序列化
+    # （2026-12-10 daily-site #17/#18 构建 5 秒挂于此），且 `is True`
+    # 也会漏判。统一转原生 bool，None（缺失口径）保留。
+    for r in results:
+        if r.get("hit") is not None:
+            r["hit"] = bool(r["hit"])
     hits = [r["name"] for r in results if r["hit"] is True]
     return {"total": len(results), "hits": hits, "hit_count": len(hits),
             "details": results}
