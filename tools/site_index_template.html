@@ -83,6 +83,10 @@
   .th-item .t{line-height:1.5; color:#c9d2dd; margin-top:2px}
   .dir{font-weight:700; font-size:12px}
   canvas.chart{width:100%; display:block; touch-action:pan-y}
+  canvas.chart.locked{touch-action:none}
+  .vlock{display:inline-block; font-size:11px; padding:2px 9px; border-radius:20px;
+    border:1px solid var(--line); color:var(--sub); cursor:pointer; user-select:none}
+  .vlock.on{color:var(--gold); border-color:var(--gold); font-weight:700}
   .kinfo{font-size:12px; line-height:1.7; padding:5px 2px 1px; min-height:22px}
   .kinfo b{font-weight:600}
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
@@ -375,11 +379,19 @@ function updRefreshNote(){
     ? "休市 · 收盘定版：列表与详情同为最近一班快照，轮询已停；点上方「刷新数据」可手动核对"
     : "交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新数据」立即拉取最新发布数据";
 }
+/* 带超时的 fetch（与工作台卡顿修复同口径）：慢请求不无限挂起，超时按
+   失败处理、下一班再试；页面切后台时各轮询跳过本班，不拉不渲染。 */
+function fetchTimeout(url, ms){
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms || 8000);
+  return fetch(url, {cache: "no-store", signal: ctl.signal}).finally(() => clearTimeout(t));
+}
 async function listPollTick(){
+  if (document.hidden) return; // 后台暂停
   updRefreshNote();
   if (etPhaseNow() === "closed") return; // 休市停刷（收盘定版）
   try {
-    const r = await fetch("intraday.json", {cache: "no-store"});
+    const r = await fetchTimeout("intraday.json", 8000);
     if (!r.ok) return;
     const s = await r.json();
     if (!s || (s.generated_at || "") === listSnapAt) return; // 同一班不重复渲染
@@ -481,6 +493,39 @@ function loadHomeExtras(){
   try { renderHomeNews(); } catch (e) { console.error("home-news", e); }
   try { renderHomeBoards(); } catch (e) { console.error("home-boards", e); }
 }
+/* ---------- 新闻标题 / 摘要中英呈现（与工作台同口径的前端一半） ----------
+   数据带 titleZh / snippetZh 时默认显示中文，标题旁给「英文原文」一键
+   对照（摘要跟随切换）；无译文字段时原样显示英文，绝不假装已译。
+   数字守卫（译文数字必须与原文一致）在产出译文的一侧执行，前端只呈现；
+   本站构建侧目前不产出译文字段，见仓库 SYNC 报告的差异说明。 */
+function newsTitleHtml(n, linkColor){
+  const zh = n.titleZh && n.titleZh !== n.title ? n.titleZh : null;
+  const main = zh || n.title || "";
+  const col = linkColor || "var(--txt)";
+  const inner = n.url
+    ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:${col};text-decoration:none">${esc(main)}</a>`
+    : esc(main);
+  if (!zh) return inner;
+  return `<span class="nw-title" data-zh="${esc(zh)}" data-en="${esc(n.title || "")}">${inner}</span> <span class="pill" style="cursor:pointer" onclick="toggleNewsLang(this)">英文原文</span>`;
+}
+function newsSnippetHtml(n){
+  const zh = n.snippetZh && n.snippetZh !== (n.snippet || "") ? n.snippetZh : null;
+  if (!zh && !n.snippet) return "";
+  if (!zh) return `<div class="muted" style="margin-top:3px;line-height:1.5">${esc(n.snippet)}</div>`;
+  return `<div class="muted nw-snip" data-zh="${esc(zh)}" data-en="${esc(n.snippet || "")}" style="margin-top:3px;line-height:1.5">${esc(zh)}</div>`;
+}
+function toggleNewsLang(el){
+  const t = el.previousElementSibling;
+  if (!t || !t.classList || !t.classList.contains("nw-title")) return;
+  const toEn = el.textContent === "英文原文";
+  const txt = toEn ? t.dataset.en : t.dataset.zh;
+  const a = t.querySelector("a");
+  if (a) a.textContent = txt; else t.textContent = txt;
+  const box = el.closest(".box") || el.parentElement;
+  const snip = box ? box.querySelector(".nw-snip") : null;
+  if (snip) snip.textContent = toEn ? snip.dataset.en : snip.dataset.zh;
+  el.textContent = toEn ? "看译文" : "英文原文";
+}
 let newsRotT = null, newsRotIdx = 0;
 async function renderHomeNews(){
   const el = $("#mktNews"); if (!el) return;
@@ -499,7 +544,7 @@ async function renderHomeNews(){
         ${n.imp_tag ? `<span class="tag" style="background:#5a4510;color:#ffd75e">${esc(n.imp_tag)}</span>` : ""}
         ${n.bullish ? `<span class="tag" style="background:#5a4510;color:#ffd75e">利好${n.note ? " · " + esc(n.note) : ""}</span>` : ""}
         <span class="muted">${esc(n.source || "")} · ${esc(n.time || "")}</span></div>
-        <div style="line-height:1.45">${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--txt);text-decoration:none">${esc(n.title)}</a>` : esc(n.title)}</div>
+        <div style="line-height:1.45">${newsTitleHtml(n)}</div>${newsSnippetHtml(n)}
         <div class="muted" style="margin-top:5px">${(newsRotIdx % hot.length) + 1}/${hot.length} · 只轮换高重要度（池内公司 8-K 公告 + 命中重大/利好关键词的媒体新闻），低重要度不进轮换；全部新闻见「盘中」页</div>
       </div>`;
   };
@@ -507,6 +552,7 @@ async function renderHomeNews(){
   if (newsRotT) clearInterval(newsRotT);
   newsRotT = hot.length > 1 ? setInterval(() => {
     if (!$("#mktNews")) { clearInterval(newsRotT); newsRotT = null; return; }
+    if (document.hidden || curViewName() !== "home") return; // 离屏 / 后台不轮换
     newsRotIdx++; paint();
   }, 6000) : null;
 }
@@ -723,7 +769,7 @@ function intraCard(r, i, kind){
 async function loadIntra(force){
   if (intraLoaded && !force) return;
   try {
-    const r = await fetch("intraday.json", {cache: "no-store"});
+    const r = await fetchTimeout("intraday.json", 8000);
     if (!r.ok) throw new Error("http " + r.status);
     const s = await r.json();
     intraLoaded = true;
@@ -762,7 +808,7 @@ async function loadIntra(force){
           <div style="font-size:11px;margin-bottom:3px"><span class="tag" style="margin-left:0;background:${n.kind === "公告" ? "#274b3a" : "#2b3a55"};color:${n.kind === "公告" ? "#7fd8a8" : "#9db8e8"}">${n.kind || "媒体"}</span>
           ${n.bullish ? `<span class="tag" style="background:#5a4510;color:#ffd75e">利好${n.note ? " · " + esc(n.note) : ""}</span>` : ""}
           <span class="muted">${esc(n.source || "")} · ${esc(n.time || "")}</span></div>
-          <div style="line-height:1.45">${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--txt);text-decoration:none">${esc(n.title)}</a>` : esc(n.title)}</div>
+          <div style="line-height:1.45">${newsTitleHtml(n)}</div>${newsSnippetHtml(n)}
         </div>`).join("")
       : '<p class="muted">暂无新闻（数据源暂缺）</p>') +
       `<p class="muted">${esc(s.news.note || "")}</p>` : "";
@@ -1012,7 +1058,7 @@ function activeK(){
 let chartMode = "TF", modeTouched = false;
 function setChartMode(m){
   chartMode = m; modeTouched = true;
-  if (m !== "TF") curKP = m;
+  if (m !== "TF") { if (curKP !== m) chipWin = null; curKP = m; }
   document.querySelectorAll("[data-cmode]").forEach(b => {
     const on = b.dataset.cmode === m;
     b.style.borderColor = on ? "var(--gold)" : "";
@@ -1023,6 +1069,7 @@ function setChartMode(m){
   const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? "" : "none"; };
   show("tfTiers", isTF); show("tfcv", isTF); show("tfinfo", isTF);
   show("kLayers", !isTF); show("kcv", !isTF); show("kinfo", !isTF); show("maLegend", !isTF); show("sideCol", !isTF); show("chipsSide", !isTF);
+  applyChipsMode();
   if (isTF) { renderTfNow(); renderSubBox(); updChartMeta(); return; }
   const note = $("#kpNote"), ak = activeK();
   if (note) {
@@ -1057,6 +1104,28 @@ function updTfinfo(i){
   el.innerHTML = barInfoHtml(ser.t[i], ser.o[i], ser.h[i], ser.l[i], ser.c[i],
     i > 0 ? ser.c[i - 1] : null, ser.v[i]);
 }
+/* ---------- 视图锁定（与工作台同语义：分时 / K 线共用一个偏好，localStorage 持久化） ----------
+   本站图表本身无平移 / 缩放，锁定后的实际效果：拖动被图表全程接管（页面不
+   跟随滚动），只移动十字线读数；解锁恢复「横向滑动查价、纵向滑动滚页」。 */
+let viewLocked = false;
+try { viewLocked = localStorage.getItem("usViewLock") === "1"; } catch (e) {}
+function applyViewLock(){
+  const b = $("#lockBtn");
+  if (b) {
+    b.classList.toggle("on", viewLocked);
+    b.textContent = viewLocked ? "视图已锁定" : "锁定视图";
+    b.setAttribute("aria-pressed", viewLocked ? "true" : "false");
+  }
+  ["#kcv", "#tfcv"].forEach(id => {
+    const c = $(id);
+    if (c) c.classList.toggle("locked", viewLocked);
+  });
+}
+function toggleViewLock(){
+  viewLocked = !viewLocked;
+  try { localStorage.setItem("usViewLock", viewLocked ? "1" : "0"); } catch (e) {}
+  applyViewLock();
+}
 function attachCross(cv, onIdx){
   if (!cv || cv._crossBound) return;
   cv._crossBound = true;
@@ -1075,6 +1144,7 @@ function attachCross(cv, onIdx){
   });
   cv.addEventListener("pointermove", e => {
     if (!down) return;
+    if (viewLocked){ if (e.cancelable) e.preventDefault(); apply(e); return; }
     const dx = e.clientX - sx, dy = e.clientY - sy;
     if (!active && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) active = true;
     if (active){ if (e.cancelable) e.preventDefault(); apply(e); }
@@ -1113,10 +1183,12 @@ function drawVp(i){
   }
   const price = (i != null && k && k.c[i] != null) ? k.c[i] : s.close;
   const date = (i != null && k) ? k.d[i] : s.date;
-  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 240;
+  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = chipsMode === "full" ? 300 : 240;
   cvp.width = W * dpr; cvp.height = H * dpr; cvp.style.height = H + "px";
   const g = cvp.getContext("2d"); g.scale(dpr, dpr);
-  const bins = vp.bins; // [lo, hi, 量占比%] 价格升序
+  const allBins = vp.bins; // [lo, hi, 量占比%] 价格升序
+  const vpWin = chipWinClamp(allBins.length);
+  const bins = allBins.slice(vpWin.a, vpWin.a + vpWin.count); // 缩放窗（与筹码峰共用）
   const mxPct = Math.max(...bins.map(b => b[2]), 0.01);
   const labW = 56, plotW = W - labW - 34;
   const rowH = (H - 4) / bins.length;
@@ -1224,6 +1296,136 @@ function chipsBarsAsOf(i){
   return agg.length >= 3 ? agg : null;
 }
 
+/* ---------- 筹码峰三态 + 缩放（与工作台同语义，localStorage 持久化） ----------
+   三态：side 侧栏（K 线右侧列）/ full 整行（图下整宽，画布高 300）/
+   hidden 收起（侧栏隐藏、K 线铺满，点图层行「侧栏」重开）。
+   缩放：价格窗 = 档位下标区间 {a, count}，null = 全档；滚轮绕光标价缩放、
+   双指捏合缩放、竖拖平移、双击重置；最少 8 档。量价分布回退显示共用
+   同一窗口。切换股票 / 周期时窗口重置。 */
+let chipsMode = "side";
+try { chipsMode = localStorage.getItem("usChipsMode") || "side"; } catch (e) {}
+if (!["side", "full", "hidden"].includes(chipsMode)) chipsMode = "side";
+let chipWin = null;
+function setChipsMode(m){
+  chipsMode = m;
+  try { localStorage.setItem("usChipsMode", m); } catch (e) {}
+  applyChipsMode();
+}
+function applyChipsMode(){
+  document.querySelectorAll("[data-chipmode]").forEach(b => {
+    const on = b.dataset.chipmode === chipsMode;
+    b.style.borderColor = on ? "var(--gold)" : "";
+    b.style.color = on ? "var(--gold)" : "";
+    b.style.fontWeight = on ? "700" : "";
+  });
+  const row = $("#chartRow"), side = $("#sideCol"), main = $("#chartMain");
+  if (!row || !side) return;
+  if (chartMode === "TF") return; // 分时模式侧栏由 setChartMode 统一隐藏
+  if (chipsMode === "hidden") {
+    side.style.display = "none";
+  } else if (chipsMode === "full") {
+    side.style.display = "";
+    row.style.flexDirection = "column";
+    side.style.flex = "none"; side.style.width = "100%";
+    if (main) { main.style.flex = "none"; main.style.width = "100%"; }
+  } else {
+    side.style.display = "";
+    row.style.flexDirection = "";
+    side.style.flex = "0 0 34%"; side.style.width = "";
+    if (main) { main.style.flex = "1"; main.style.width = ""; }
+  }
+  if (chipsMode === "hidden") return; // 收起态不重绘（重开时 setChipsMode 会再触发）
+  const cv = $("#kcv");
+  requestAnimationFrame(() => { try { drawVp(cv ? cv._cross : null); } catch (e) {} });
+}
+function chipsTotalBins(){
+  const s = curData; if (!s) return 0;
+  if (s.chips && s.chips.available) {
+    const cb = chipsBarsAsOf(null);
+    if (cb) { const d = chipsCompute(cb, s.chips.shares); if (d) return d.bins.length; }
+    return (s.chips.bins || []).length;
+  }
+  return (s.vp && s.vp.bins || []).length;
+}
+function chipWinClamp(total){
+  if (!chipWin || total <= 0) return {a: 0, count: total};
+  const count = Math.max(8, Math.min(total, Math.round(chipWin.count)));
+  const a = Math.max(0, Math.min(total - count, Math.round(chipWin.a)));
+  return {a, count};
+}
+function chipSetWin(a, count){
+  const total = chipsTotalBins();
+  if (total <= 0) return;
+  const c = Math.max(8, Math.min(total, count));
+  const s0 = Math.max(0, Math.min(total - c, a));
+  chipWin = c >= total ? null : {a: s0, count: c};
+  const cv = $("#kcv");
+  try { drawVp(cv ? cv._cross : null); } catch (e) {}
+}
+function attachChipsGestures(cvp){
+  if (!cvp || cvp._chipsBound) return;
+  cvp._chipsBound = true;
+  const ptrs = new Map();
+  let gst = null;
+  const fracAtY = y => {
+    const r = cvp.getBoundingClientRect();
+    if (r.height <= 0) return 0.5;
+    return Math.max(0, Math.min(1, 1 - (y - r.top) / r.height));
+  };
+  const curW = () => chipWinClamp(chipsTotalBins());
+  cvp.addEventListener("wheel", e => {
+    if (chipsTotalBins() < 2) return;
+    e.preventDefault();
+    const w0 = curW(), frac = fracAtY(e.clientY);
+    const center = w0.a + frac * w0.count;
+    const count = w0.count * (e.deltaY > 0 ? 1.25 : 1 / 1.25);
+    chipSetWin(center - frac * count, count);
+  }, {passive: false});
+  cvp.addEventListener("pointerdown", e => {
+    try { cvp.setPointerCapture(e.pointerId); } catch (err) {}
+    ptrs.set(e.pointerId, e.clientY);
+    const w0 = curW();
+    if (ptrs.size === 2) {
+      const ys = [...ptrs.values()];
+      const frac = fracAtY((ys[0] + ys[1]) / 2);
+      gst = {mode: "pinch", win0: w0, d0: Math.max(10, Math.abs(ys[1] - ys[0])),
+             center: w0.a + frac * w0.count, frac};
+      cvp.style.touchAction = "none";
+    } else if (ptrs.size === 1) {
+      gst = {mode: "pan", startY: e.clientY, win0: w0};
+      if (chipWin) cvp.style.touchAction = "none";
+    }
+  });
+  cvp.addEventListener("pointermove", e => {
+    if (!ptrs.has(e.pointerId) || !gst) return;
+    ptrs.set(e.pointerId, e.clientY);
+    if (gst.mode === "pinch" && ptrs.size === 2) {
+      const ys = [...ptrs.values()];
+      const d = Math.max(10, Math.abs(ys[1] - ys[0]));
+      const count = gst.win0.count * (gst.d0 / d);
+      chipSetWin(gst.center - gst.frac * count, count);
+    } else if (gst.mode === "pan") {
+      const H = chipsMode === "full" ? 300 : 240;
+      const rowH = H / Math.max(1, gst.win0.count);
+      chipSetWin(gst.win0.a + (e.clientY - gst.startY) / Math.max(1, rowH), gst.win0.count);
+    }
+  });
+  const up = e => {
+    ptrs.delete(e.pointerId);
+    if (ptrs.size === 1) {
+      const ys = [...ptrs.values()];
+      gst = {mode: "pan", startY: ys[0], win0: curW()};
+    } else if (ptrs.size === 0) { gst = null; cvp.style.touchAction = ""; }
+  };
+  cvp.addEventListener("pointerup", up);
+  cvp.addEventListener("pointercancel", up);
+  cvp.addEventListener("dblclick", () => {
+    chipWin = null;
+    const cv = $("#kcv");
+    try { drawVp(cv ? cv._cross : null); } catch (err) {}
+  });
+}
+
 /* ---------- 筹码峰（换手衰减成本分布 · 日线，与 A 股同源算法） ----------
    股本可得时替代量价分布占据同一画布位：红 = 选中价下方获利筹码，
    青 = 上方套牢筹码；金线 = 选中日价格（十字线联动），白虚线 = 平均成本。 */
@@ -1233,7 +1435,7 @@ function drawChipsPeak(i){
   const s = curData, ch = s.chips, k = activeK();
   const price = (i != null && k && k.c[i] != null) ? k.c[i] : ch.current;
   const date = (i != null && k) ? k.d[i] : s.date;
-  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = 240;
+  const dpr = window.devicePixelRatio || 1, W = cvp.clientWidth, H = chipsMode === "full" ? 300 : 240;
   cvp.width = W * dpr; cvp.height = H * dpr; cvp.style.height = H + "px";
   const g = cvp.getContext("2d"); g.scale(dpr, dpr);
   // 前端重算：payload 带 hist+shares 时，按当前周期（日/周/月）与十字线
@@ -1244,26 +1446,28 @@ function drawChipsPeak(i){
   const bins = dist ? dist.bins : ch.bins, wts = dist ? dist.weights : ch.weights;
   const avgCost = dist ? dist.avg_cost : ch.avg_cost;
   const zone90 = dist ? dist.zone90 : ch.zone90;
-  const n = bins.length;
-  const mx = Math.max(...wts, 0.01);
+  const nAll = bins.length;
+  const win = chipWinClamp(nAll), a0 = win.a, n = win.count;
+  const vbins = bins.slice(a0, a0 + n), vwts = wts.slice(a0, a0 + n);
+  const mx = Math.max(...vwts, 0.01);
   const labW = 56, plotW = W - labW - 8;
   const rowH = (H - 4) / n;
   let profit = 0;
-  bins.forEach((p, bi) => {
-    if (p <= price) profit += wts[bi];
-    const y = H - 2 - (bi + 1) * rowH; // 高价档在上
-    const bw = Math.max(0.6, wts[bi] / mx * plotW);
+  bins.forEach((p, bi) => { if (p <= price) profit += wts[bi]; });
+  vbins.forEach((p, vi) => {
+    const y = H - 2 - (vi + 1) * rowH; // 高价档在上
+    const bw = Math.max(0.6, vwts[vi] / mx * plotW);
     g.fillStyle = p <= price ? "rgba(239,83,80,.8)" : "rgba(38,166,154,.8)";
     g.fillRect(labW, y + 0.2, bw, Math.max(0.6, rowH - 0.3));
   });
   g.fillStyle = "#8b96a5"; g.font = "9px sans-serif";
-  [n - 1, Math.floor(n / 2), 0].forEach(bi => {
-    const y = H - 2 - (bi + 1) * rowH;
-    g.fillText(fmt(bins[bi]), 6, y + rowH);
+  [n - 1, Math.floor(n / 2), 0].forEach(vi => {
+    const y = H - 2 - (vi + 1) * rowH;
+    g.fillText(fmt(vbins[vi]), 6, y + rowH);
   });
-  const yOf = p => H - 2 - ((p - bins[0]) / ((bins[n - 1] - bins[0]) || 1)) * (H - 4);
+  const yOf = p => H - 2 - ((p - vbins[0]) / ((vbins[n - 1] - vbins[0]) || 1)) * (H - 4);
   const line = (p, col, dash, label) => {
-    if (p == null || p < bins[0] || p > bins[n - 1]) return;
+    if (p == null || p < vbins[0] || p > vbins[n - 1]) return;
     const y = yOf(p);
     g.strokeStyle = col; g.setLineDash(dash); g.lineWidth = 1.2;
     g.beginPath(); g.moveTo(labW, y); g.lineTo(W - 2, y); g.stroke(); g.setLineDash([]);
@@ -1271,7 +1475,7 @@ function drawChipsPeak(i){
   };
   line(avgCost, "#e6eaf0", [4, 3], "均本 " + fmt(avgCost));
   line(price, "#f0b90b", [], (i != null ? "选中 " : "现价 ") + fmt(price));
-  if (info) info.innerHTML = `<b>${date}</b> 价 ${fmt(price)} · 获利盘 ${fmt(profit, 1)}% · 平均成本 ${fmt(avgCost)} · 90% 成本区 ${fmt(zone90[0])}~${fmt(zone90[1])} · ${dist ? `按${curKP === "D" ? "日" : (curKP === "W" ? "周" : "月")}线截至选中日重算` : `构建口径近 ${ch.days} 日`} · 模型估算，非 Level-2`;
+  if (info) info.innerHTML = `<b>${date}</b> 价 ${fmt(price)} · 获利盘 ${fmt(profit, 1)}% · 平均成本 ${fmt(avgCost)} · 90% 成本区 ${fmt(zone90[0])}~${fmt(zone90[1])} · ${dist ? `按${curKP === "D" ? "日" : (curKP === "W" ? "周" : "月")}线截至选中日重算` : `构建口径近 ${ch.days} 日`} · 模型估算，非 Level-2 · ${n < nAll ? `已放大 ${fmt(vbins[0])}~${fmt(vbins[n - 1])} 段（双击筹码图重置）` : "滚轮/双指可缩放 · 竖拖平移"}`;
 }
 
 /* ---------- 指标副图（最多 4 个，自选开关，localStorage 记忆）
@@ -1755,7 +1959,7 @@ function renderDetailInner(){
     const nw = s.news;
     if (nw.available && (nw.items || []).length) {
       const rows = nw.items.map(n =>
-        `<div class="kv"><span class="k">${n.date} · ${n.form || "8-K"}</span><span class="val">${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">${esc(n.title)}</a>` : esc(n.title)}</span></div>`).join("");
+        `<div class="kv"><span class="k">${n.date} · ${n.form || "8-K"}</span><span class="val">${newsTitleHtml(n, "var(--blue)")}</span></div>`).join("");
       newsBlock = `<div class="box"><h3>新闻与公告（SEC 8-K · 近 30 天）</h3>${rows}
         <div class="muted" style="margin-top:4px">来源：SEC EDGAR 申报流（公告口径）；标题为申报类型与事项编号，点开看申报原文。市场媒体新闻见「盘中」页新闻流。</div></div>`;
     } else {
@@ -1836,6 +2040,7 @@ function renderDetailInner(){
         ${[["TF", "分时"], ["D", "日K"], ["W", "周K"], ["M", "月K"]].map(([k, lab]) =>
           `<span class="pill" data-cmode="${k}" style="cursor:pointer" onclick="setChartMode('${k}')">${lab}</span>`).join("")}
         <span class="muted" id="chartMeta" style="font-size:11px"></span>
+        <span class="vlock" id="lockBtn" role="button" aria-pressed="false" onclick="toggleViewLock()">锁定视图</span>
       </div>
       <div id="tfTiers" style="display:none;margin-bottom:6px">
         ${["1m", "3m", "5m", "10m", "20m"].map(k =>
@@ -1848,9 +2053,14 @@ function renderDetailInner(){
         <label style="margin-right:12px"><input type="checkbox" id="ly-vp" ${kLayers.vp ? "checked" : ""}> 量价分布线（POC/VAH/VAL）</label>
         <label><input type="checkbox" id="ly-fib" ${kLayers.fib ? "checked" : ""}> 斐波位</label>
         <span class="muted" id="kpNote"></span>
+        <span style="margin-left:10px">筹码峰
+          <span class="pill" data-chipmode="side" style="cursor:pointer" onclick="setChipsMode('side')">侧栏</span>
+          <span class="pill" data-chipmode="full" style="cursor:pointer" onclick="setChipsMode('full')">整行</span>
+          <span class="pill" data-chipmode="hidden" style="cursor:pointer" onclick="setChipsMode('hidden')">收起</span>
+        </span>
       </div>
-      <div style="display:flex;gap:8px;align-items:flex-start">
-        <div style="flex:1;min-width:0">
+      <div id="chartRow" style="display:flex;gap:8px;align-items:flex-start">
+        <div id="chartMain" style="flex:1;min-width:0">
           <canvas class="chart" id="kcv"></canvas>
           <canvas class="chart" id="tfcv" style="display:none"></canvas>
           <div class="kinfo" id="kinfo">按住 K 线左右滑动，可查看每日开 / 高 / 低 / 收与成交量。</div>
@@ -1903,12 +2113,19 @@ function renderDetailInner(){
   }
   const tfcv0 = $("#tfcv");
   if (tfcv0) attachCross(tfcv0, tfCross);
+  const vpcv0 = $("#vpcv");
+  if (vpcv0) attachChipsGestures(vpcv0);
   renderSubChips();
   ["fvg", "vp", "fib"].forEach(key => {
     const el = $("#ly-" + key);
     if (el) el.addEventListener("change", () => { kLayers[key] = el.checked; const c2 = $("#kcv"); const ak = activeK(); if (c2 && ak) drawKline(c2, ak); });
   });
   setChartMode("TF");
+  applyViewLock();
+  chipWin = null;
+  if (tfRetry.timer) { clearTimeout(tfRetry.timer); }
+  tfRetry = {n: 0, timer: null, ticker: s.code};
+  applyChipsMode();
   try { applyDetailLive(); } catch (e) { console.error("detail-live", e); }
   startDetailPolls(s.code);
   loadTfBox(s.code);
@@ -1976,7 +2193,14 @@ function renderTfNow(){
   }
   tfState = "none";
   const info = $("#tfinfo");
-  if (info) info.textContent = "分时数据缺失（盘中快照未覆盖本股，且日构建未附分时数据）。";
+  if (info) {
+    if (tfRetry.ticker === cur && tfRetry.n >= 3 && !tfRetry.timer) {
+      info.innerHTML = '分时数据缺失（盘中快照未覆盖本股，且日构建未附分时数据）。自动补拉未成功，<span class="pill" style="cursor:pointer" onclick="retryTf()">重新拉取分时</span>';
+    } else {
+      info.textContent = "分时数据缺失（盘中快照未覆盖本股，且日构建未附分时数据）。正在自动补拉…";
+      scheduleTfRetry(cur);
+    }
+  }
   updChartMeta();
 }
 function tfCross(i){
@@ -2043,13 +2267,14 @@ function startDetailPolls(ticker){
   lastSnapFetch = 0; lastQqFetch = 0;
   snapPollT = setInterval(async () => {
     if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
+    if (document.hidden) return; // 后台暂停
     // 休市心跳（与工作台同口径）：closed 时段快照轮询降为 5 分钟一班，
     // 分时停在最后生成时间（收盘定版），不空转假装实时。
     const nowMs = Date.now();
     if (etPhaseNow() === "closed" && nowMs - lastSnapFetch < 300000) return;
     lastSnapFetch = nowMs;
     try {
-      const r = await fetch("intraday.json", { cache: "no-store" });
+      const r = await fetchTimeout("intraday.json", 8000);
       if (!r.ok) return;
       const s = await r.json();
       INTRA = s; intraPromise = Promise.resolve(s);
@@ -2066,13 +2291,14 @@ function startDetailPolls(ticker){
   }, 60000);
   const tickQQ = async () => {
     if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
+    if (document.hidden) return; // 后台暂停
     // 报价头 5 秒节奏只在常规时段（live）；盘前/盘后/休市降为 5 分钟
     // 心跳（与工作台同口径），标注随腾讯行情自带时间走，不假装秒级。
     const nowMs = Date.now();
     if (etPhaseNow() !== "live" && nowMs - lastQqFetch < 300000) return;
     lastQqFetch = nowMs;
     try {
-      const r = await fetch("https://qt.gtimg.cn/q=us" + ticker, { cache: "no-store" });
+      const r = await fetchTimeout("https://qt.gtimg.cn/q=us" + ticker, 4000);
       if (!r.ok) throw new Error("http " + r.status);
       const txt = new TextDecoder("gbk").decode(await r.arrayBuffer());
       const m = txt.match(/="([^"]*)"/);
@@ -2105,7 +2331,8 @@ function getIntra(){
   if (INTRA) return Promise.resolve(INTRA);
   if (!intraPromise) intraPromise = fetch("intraday.json", {cache: "no-store"})
     .then(r => { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
-    .then(d => { INTRA = d; return d; });
+    .then(d => { INTRA = d; return d; })
+    .catch(e => { intraPromise = null; throw e; }); // 失败不缓存：后续补拉可重新发起
   return intraPromise;
 }
 function kzOf(label){
@@ -2569,6 +2796,60 @@ function setTf(tf){
     renderSubBox();
   }
 }
+/* ---------- 分时缺失自动补拉（与工作台同口径） ----------
+   打开详情发现快照未覆盖本股（或快照文件拉取失败）时，不再静默卡在
+   「分时数据缺失」：按 5s / 15s / 30s 退避自动补拉（强制重拉
+   intraday.json，绕过 getIntra 的缓存承诺），仍无数据则在分时提示行
+   给出「重新拉取分时」按钮手动重试。 */
+let tfRetry = {n: 0, timer: null, ticker: null};
+function tfHasData(ticker){
+  if (ticker === cur && curSeries) return true;
+  const ser = (INTRA && INTRA.tf_series || {})[ticker];
+  if (ser) return true;
+  const fb = (ticker === cur && curData) ? curData.tf : null;
+  return !!(fb && fb.available && fb.c && fb.c.length >= 2);
+}
+async function refetchIntra(){
+  try {
+    const r = await fetchTimeout("intraday.json", 8000);
+    if (!r.ok) throw new Error("http " + r.status);
+    const s = await r.json();
+    INTRA = s; intraPromise = Promise.resolve(s);
+    try { applyLive(s); } catch (e) { /* 覆盖失败不影响补拉 */ }
+    return s;
+  } catch (e) { return null; }
+}
+function scheduleTfRetry(ticker){
+  if (!ticker) return;
+  if (tfRetry.ticker !== ticker) tfRetry = {n: 0, timer: null, ticker};
+  if (tfRetry.timer || tfRetry.n >= 3) return;
+  if (tfHasData(ticker)) return;
+  const delay = [5000, 15000, 30000][tfRetry.n] || 30000;
+  tfRetry.timer = setTimeout(async () => {
+    tfRetry.timer = null;
+    tfRetry.n++;
+    if (cur !== ticker || !detailVisible()) return;
+    if (tfHasData(ticker)) return;
+    await refetchIntra();
+    if (cur !== ticker) return;
+    loadTfBox(ticker);
+    if (chartMode === "TF") renderTfNow();
+    if (!tfHasData(ticker)) scheduleTfRetry(ticker);
+  }, delay);
+}
+function retryTf(){
+  const t = cur; if (!t) return;
+  if (tfRetry.timer) { clearTimeout(tfRetry.timer); }
+  tfRetry = {n: 0, timer: null, ticker: t};
+  const info = $("#tfinfo");
+  if (info && tfState === "none") info.textContent = "正在重新拉取分时数据…";
+  refetchIntra().then(() => {
+    if (cur !== t) return;
+    loadTfBox(t);
+    if (chartMode === "TF") renderTfNow();
+    if (!tfHasData(t)) scheduleTfRetry(t);
+  });
+}
 async function loadTfBox(ticker){
   const box = $("#tfbox"); if (!box) return;
   try {
@@ -2591,9 +2872,10 @@ async function loadTfBox(ticker){
     if (!tf) {
       box.innerHTML = series0
         ? staleNote + '<p class="muted">分时信号灯 / ORB 未覆盖本股（快照信号口径仅覆盖精选池）；分时图与分钟线见上方「图表」区。</p>'
-        : '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。</p>';
+        : '<p class="muted">分时数据缺失（盘中快照未覆盖本股或分钟数据源暂缺）。正在自动补拉，仍无数据时上方图表区会给出「重新拉取分时」按钮。</p>';
       const oe0 = $("#strat-orb-state");
       if (oe0) oe0.textContent = "· 盘中快照 ORB：缺失（无分时数据）";
+      if (!series0) scheduleTfRetry(ticker);
       if (chartMode === "TF") renderTfNow();
       updChartMeta();
       return;
@@ -2628,7 +2910,9 @@ async function loadTfBox(ticker){
     if (chartMode === "TF") renderTfNow();
     updChartMeta();
   } catch (e) {
-    if ($("#tfbox")) $("#tfbox").innerHTML = '<p class="muted">分时数据缺失（盘中快照文件暂不可用）。</p>';
+    if ($("#tfbox")) $("#tfbox").innerHTML = '<p class="muted">分时数据缺失（盘中快照文件暂不可用）。正在自动补拉，仍无数据时上方图表区会给出「重新拉取分时」按钮。</p>';
+    scheduleTfRetry(ticker);
+    if (chartMode === "TF") renderTfNow();
   }
 }
 
