@@ -245,24 +245,28 @@
 <body>
 <header><div class="idxrow" id="idxrow"></div></header>
 <main>
-  <section class="view" id="v-home"></section>
-  <section class="view" id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section>
-  <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 清单…</p></section>
-  <section class="view" id="v-search">
-    <div class="searchbox"><input id="q" type="search" placeholder="输入代码或公司名，如：NVDA / 英伟达 / Apple" autocomplete="off"></div>
-    <div id="sres"><p class="muted">美股龙头精选池共 <span id="total_n"></span> 只（非全市场），输入即搜，点任意一只看综合分析。</p></div>
+  <section class="view" id="v-watch"></section>
+  <section class="view" id="v-pick">
+    <div class="searchbox"><input id="q" type="search" placeholder="搜代码或公司名选股，如：NVDA / 英伟达 / Apple" autocomplete="off"></div>
+    <div id="sres"><p class="muted">美股龙头精选池共 <span id="total_n"></span> 只（非全市场），输入即搜，点任意一只看综合分析；下方为盘中榜单。</p></div>
+    <div id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></div>
   </section>
+  <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 清单…</p></section>
+  <section class="view" id="v-capital"></section>
+  <section class="view" id="v-news"></section>
+  <section class="view" id="v-signals"></section>
   <section class="view" id="v-forum"><p class="muted" style="padding:16px 2px">加载论坛数据…</p></section>
   <section class="view" id="v-detail"></section>
 </main>
 <footer id="foot"></footer>
 <nav>
-  <button data-v="home" class="on">总览</button>
-  <button data-v="intra">盘中</button>
+  <button data-v="watch" class="on">自选量化</button>
+  <button data-v="pick">选股</button>
   <button data-v="etf">ETF</button>
+  <button data-v="capital">大资金</button>
+  <button data-v="news">每日消息</button>
+  <button data-v="signals">信号日志</button>
   <button data-v="forum">论坛</button>
-  <button data-v="search">搜索</button>
-  <button data-v="detail">个股</button>
 </nav>
 <div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新数据」立即拉取最新发布数据</div></div>
 <script>
@@ -342,7 +346,7 @@ window.fetch = function(url, opts){
 let refreshing = false;
 function curViewName(){
   const v = document.querySelector(".view.on");
-  return v ? v.id.slice(2) : "home";
+  return v ? v.id.slice(2) : "watch";
 }
 function setRefreshBtn(html, busy){
   const b = $("#refreshBtn");
@@ -373,7 +377,7 @@ async function refreshAll(){
     try { renderFoot(); } catch (e) { console.error("foot", e); }
     await Promise.allSettled([loadIntra(true), loadEtf(true)]);
     if (view === "detail" && cur) await openDetail(cur);
-    else if (view === "search") doSearch();
+    else if (view === "pick") doSearch();
   } catch (e) { console.error("refresh", e); /* 各区块已各自兜底，单点失败不拖垮整站刷新 */ }
   BUST = "";
   refreshing = false;
@@ -471,12 +475,10 @@ async function listPollTick(){
     INTRA = s; intraPromise = Promise.resolve(s);
     try { applyLive(s); } catch (e) { console.error("listpoll-live", e); }
     const view = curViewName();
-    if (view === "home") {
-      try { renderHomeBoards(); } catch (e) { console.error("listpoll-boards", e); }
-      try { renderHomeNews(); } catch (e) { console.error("listpoll-news", e); }
-    } else if (view === "intra") {
+    if (view === "capital") { try { renderHomeBoards(); } catch (e) { console.error("listpoll-boards", e); } }
+    else if (view === "news") { try { renderHomeNews(); } catch (e) { console.error("listpoll-news", e); } }
+    else if (view === "pick") {
       try { loadIntra(true); } catch (e) { console.error("listpoll-intra", e); }
-    } else if (view === "search") {
       try { doSearch(); } catch (e) { console.error("listpoll-search", e); }
     }
   } catch (e) { /* 单班失败静默，下一班再试 */ }
@@ -522,18 +524,29 @@ function paintHomeTop(){
       ? `<button class="chipbtn" style="width:100%;padding:10px" onclick="homeTopAll=!homeTopAll;paintHomeTop()">${homeTopAll ? "收起，只看前 10" : "展开全部 Top 20"}</button>` : "");
 }
 function renderHome(){
-  $("#v-home").innerHTML =
+  /* 与踏平纳指工作台7栏一一对应：自选量化=个股评分榜优先+期权墙；
+     大资金=热力图+资金/换手榜；每日消息=重要新闻+宏观；信号日志=日构建信号快照 */
+  $("#v-watch").innerHTML =
     `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。评分榜为最近收盘评分；卡片现价为盘中快照价（标「盘中价」，快照到达后自动覆盖）。</p>` + foldCtl +
-    `<div id="mktMacro"><p class="muted" style="margin-top:10px">宏观数据加载中…</p></div>` +
-    `<div id="mktNews"></div>` +
     `<div id="mktFg"></div>` +
-    `<div id="mktHeat"></div>` +
-    `<div id="mktBoards"></div>` +
     foldSec("home-top", "综合评分榜 Top 20", '<div id="homeTopList"></div>', {open: true}) +
     `<div id="mktGex"></div>`;
+  $("#v-capital").innerHTML = `<div id="mktHeat"></div><div id="mktBoards"></div>`;
+  $("#v-news").innerHTML = `<div id="mktNews"></div><div id="mktMacro"><p class="muted" style="margin-top:10px">宏观数据加载中…</p></div>`;
+  renderSignals();
   paintHomeTop();
   loadMarket();
   loadHomeExtras();
+}
+function renderSignals(){
+  const rows = (D.search || []).filter(e => e.sc != null).slice().sort((a,b) => b.sc - a.sc);
+  const bull = rows.filter(e => (e.lean || "").includes("多")).slice(0, 30);
+  const bear = rows.slice().reverse().filter(e => (e.lean || "").includes("空")).slice(0, 30);
+  const line = e => `<div class="card" onclick="openDetail('${e.s}')"><div class="grow"><div class="nm">${esc(e.n)} <span class="muted" style="font-weight:400">${e.s}</span></div><div class="cd">${esc(e.lean || "")} · 5日 ${sgn(e.chg5)} · 20日 ${sgn(e.chg20)}</div></div><div class="price"><div class="p" style="color:${scoreColor(e.sc)}">${e.sc}</div><div class="chg" style="color:var(--sub)">综合评分</div></div></div>`;
+  $("#v-signals").innerHTML =
+    `<p class="muted" style="margin:2px 2px 8px">信号日志（网站日构建口径 · 交易日 ${esc(D.trade_date || "")}）：按综合评分与多空倾向列出当前信号，点任意一只看详情；工作台为每次刷新流水账，网站为每日快照，不假装实时流水。</p>` +
+    foldSec("sig-bull", `偏多信号（${bull.length} 只）`, bull.map(line).join("") || '<p class="muted">暂无</p>', {open: true}) +
+    foldSec("sig-bear", `偏空信号（${bear.length} 只）`, bear.map(line).join("") || '<p class="muted">暂无</p>');
 }
 
 /* ---------- 市场层三件套（market.json：宏观条 / 恐慌贪婪 / 市值热力图） ---------- */
@@ -625,14 +638,14 @@ async function renderHomeNews(){
         ${n.bullish ? `<span class="tag" style="background:#5a4510;color:#ffd75e">利好${n.note ? " · " + esc(n.note) : ""}</span>` : ""}
         <span class="muted">${esc(n.source || "")} · ${esc(n.time || "")}</span></div>
         <div style="line-height:1.45">${newsTitleHtml(n)}</div>${newsSnippetHtml(n)}
-        <div class="muted" style="margin-top:5px">${(newsRotIdx % hot.length) + 1}/${hot.length} · 只轮换高重要度（池内公司 8-K 公告 + 命中重大/利好关键词的媒体新闻），低重要度不进轮换；全部新闻见「盘中」页</div>
+        <div class="muted" style="margin-top:5px">${(newsRotIdx % hot.length) + 1}/${hot.length} · 只轮换高重要度（池内公司 8-K 公告 + 命中重大/利好关键词的媒体新闻），低重要度不进轮换；全部新闻见「选股」页盘中榜单</div>
       </div>`, {open: true});
   };
   paint();
   if (newsRotT) clearInterval(newsRotT);
   newsRotT = hot.length > 1 ? setInterval(() => {
     if (!$("#mktNews")) { clearInterval(newsRotT); newsRotT = null; return; }
-    if (document.hidden || curViewName() !== "home") return; // 离屏 / 后台不轮换
+    if (document.hidden || curViewName() !== "news") return; // 离屏 / 后台不轮换
     newsRotIdx++; paint();
   }, 6000) : null;
 }
@@ -3203,15 +3216,14 @@ function renderForum(){
 
 function switchView(v){
   document.querySelectorAll(".view").forEach(e => e.classList.remove("on"));
-  document.querySelector("header").style.display = v === "home" ? "" : "none";
+  document.querySelector("header").style.display = v === "watch" ? "" : "none";
   $("#v-" + v).classList.add("on");
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);
-  if (v === "intra") loadIntra(false);
+  if (v === "pick") loadIntra(false);
   if (v === "etf") loadEtf(false);
   if (v === "forum") loadForum(false);
-  if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
-  if (v === "search") setTimeout(() => $("#q").focus(), 50);
+  if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在选股页选一只股票。</p>';
 }
 document.querySelectorAll("nav button").forEach(b =>
   b.addEventListener("click", () => switchView(b.dataset.v)));
@@ -3241,14 +3253,14 @@ fetch("index.json").then(r => { if (!r.ok) throw new Error("http " + r.status); 
   // 各区块独立渲染、独立兜底：任一区块数据异常只降级该区块，不许整页空白
   try { (D.search || []).forEach(e => bySym[e.s] = e); $("#total_n").textContent = (D.stats || {}).ok ?? "—"; } catch (e) { console.error("search-index", e); }
   try { renderIdxRow(); } catch (e) { console.error("idxrow", e); $("#idxrow").innerHTML = '<div class="idx"><div class="nm">指数数据缺失</div></div>'; }
-  try { renderHome(); } catch (e) { console.error("home", e); $("#v-home").innerHTML = '<p class="muted" style="padding:16px 2px">榜单数据缺失</p>'; }
+  try { renderHome(); } catch (e) { console.error("home", e); $("#v-watch").innerHTML = '<p class="muted" style="padding:16px 2px">榜单数据缺失</p>'; }
   try { renderFoot(); } catch (e) { console.error("foot", e); }
-  switchView("home");
+  switchView("watch");
   try { startListPoll(); } catch (e) { console.error("listpoll-start", e); }
 }).catch(e => {
   console.error("index.json", e);
-  $("#v-home").classList.add("on");
-  $("#v-home").innerHTML = '<p class="muted" style="padding:16px 2px">数据加载失败，请稍后刷新重试。</p>';
+  $("#v-watch").classList.add("on");
+  $("#v-watch").innerHTML = '<p class="muted" style="padding:16px 2px">数据加载失败，请稍后刷新重试。</p>';
   $("#foot").textContent = "数据加载失败";
 });
 </script>
