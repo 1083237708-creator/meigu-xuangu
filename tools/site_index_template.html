@@ -2320,7 +2320,7 @@ function syncTfSubs(i){
 function updChartMeta(){
   const el = $("#chartMeta");
   if (!el) return;
-  const qqNote = etPhaseNow() === "live" ? "报价头约 2–3 秒更新（腾讯行情）"
+  const qqNote = etPhaseNow() === "live" ? "报价头约 1 秒轮询更新（腾讯行情，源数秒一跳）"
     : etPhaseNow() === "closed" ? "休市 · 收盘定版，报价头每 5 分钟心跳核对"
     : "报价头盘前/盘后每 5 分钟心跳更新（腾讯行情）";
   if (chartMode === "TF") {
@@ -2403,9 +2403,13 @@ function startDetailPolls(ticker){
     return best;
   };
   const tickQQ = async () => {
+    if (window.__qqBusy) return; window.__qqBusy = true;
+    try { await tickQQInner(); } finally { window.__qqBusy = false; }
+  };
+  const tickQQInner = async () => {
     if (seq !== detailSeq || cur !== ticker || !detailVisible()) { stopDetailPolls(); return; }
     if (document.hidden) return; // 后台暂停
-    // 报价头 2.5 秒节奏只在常规时段（live）；盘前/盘后/休市降为 5 分钟
+    // 报价头 1 秒轮询只在常规时段（live，源数秒一跳）；盘前/盘后/休市降为 5 分钟
     // 心跳（与工作台同口径），标注随腾讯行情自带时间走，不假装秒级。
     const nowMs = Date.now();
     if (etPhaseNow() !== "live" && nowMs - lastQqFetch < 300000) return;
@@ -2426,7 +2430,7 @@ function startDetailPolls(ticker){
       setCell("dOpen", f[5]); setCell("dHigh", f[33]); setCell("dLow", f[34]);
       const volEl = $("#dVol");
       if (volEl && f[6] && isFinite(parseFloat(f[6]))) volEl.textContent = volTxt(parseFloat(f[6]));
-      if (nEl) nEl.textContent = `腾讯行情价（${f[30] || "—"} ET · ${etPhaseNow() === "live" ? "约 2–3 秒自动更新" : "非盘中时段每 5 分钟心跳更新"}）· 下方分析为最近收盘数据`;
+      if (nEl) nEl.textContent = `腾讯行情价（${f[30] || "—"} ET · ${etPhaseNow() === "live" ? "约 1 秒轮询自动更新（源数秒一跳）" : "非盘中时段每 5 分钟心跳更新"}）· 下方分析为最近收盘数据`;
       const gl = window.__gexLive;
       if (gl && gl.ticker === ticker) {
         const fv = gexFlipLive(gl.inputs, price);
@@ -2443,7 +2447,7 @@ function startDetailPolls(ticker){
       if (qqFails >= 6 && qqPollT) { clearInterval(qqPollT); qqPollT = null; }
     }
   };
-  qqPollT = setInterval(tickQQ, 2500);
+  qqPollT = setInterval(tickQQ, 1000);
   tickQQ();
 }
 
@@ -3017,7 +3021,7 @@ async function loadTfBox(ticker){
     const kz = (tf.kz_fvg || []).map(f =>
       `<div class="kv"><span class="k">${f.time} ET · ${esc(f.kz)}${f.silver ? " · " + esc(f.silver) : ""}</span><span class="val ${f.type === "bull" ? "up" : "down"}">${f.type === "bull" ? "看涨" : "看跌"} FVG ${fmt(f.bottom)} ~ ${fmt(f.top)}（未回补）</span></div>`).join("");
     const chartPtr = curSeries
-      ? '<p class="muted" style="margin-top:6px">分时图与分钟 K 线在上方「图表」区：分时 | 日K | 周K | 月K 并列切换，分钟档 1 / 3 / 5 / 10 / 20 分钟，盘中约每分钟自动更新、报价头约 2–3 秒更新。</p>'
+      ? '<p class="muted" style="margin-top:6px">分时图与分钟 K 线在上方「图表」区：分时 | 日K | 周K | 月K 并列切换，分钟档 1 / 3 / 5 / 10 / 20 分钟，盘中约每分钟自动更新、报价头约 1 秒轮询更新（源数秒一跳）。</p>'
       : '<p class="muted" style="margin-top:6px">本股不在分时图覆盖范围（仅指数 ETF + 成交额 Top 30 有分时序列）；上方趋势灯为全池口径。</p>';
     box.innerHTML = staleNote + `
       <div class="grid" style="grid-template-columns:repeat(5,1fr)">${["1m", "5m", "15m", "30m", "60m"].map(light).join("")}</div>
