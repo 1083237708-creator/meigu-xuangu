@@ -10,6 +10,9 @@
    跟随 otherManager 取明细（阿克曼→Pershing Square Inc.）；accession
    与线上上一版相同则复用缓存，不重复抓信息表。
 3. StockTwits 热度榜 Top20——散户关注度，非持仓。
+4. 多空/分析师（149 只个股池）——FINRA Reg SHO 做空量占比 +
+   StockAnalysis 空头余额/占流通/回补天数与分析师一致预期；
+   借券费率无免费源标缺失。口径见 build_sentiment 上方注释。
 
 任一块抓取失败：保留线上上一版该块数据并标注 stale 日期；无上一版
 则该块标 missing。绝不编造持仓/调仓。不进选股评分。
@@ -430,8 +433,11 @@ def build_13f(prev_forum):
         for h in p["top"] + p["changes"]:
             h["ticker"] = cusip_cache.get(h["cusip"]) or None
     return {"people": people, "cusipCache": cusip_cache,
-            "note": "13F 为季末持仓快照，申报滞后 45 天起，仅多头；"
-                    "季度增减为相邻两季股数差。仅供研究，不跟单。"}
+            "note": "为什么滞后这么久？SEC 规定 13F 在季末后 45 天内申报即可——"
+                    "是制度性滞后，不是抓取慢：三季度末（9月30日）的持仓最晚 11 月中旬"
+                    "才公开，看到时已是上个季末的快照、不是实时仓位。仅多头股票/期权，"
+                    "不报空头（空头看多空·分析师栏）；季度增减为相邻两季股数差。"
+                    "仅供研究，不跟单。"}
 
 
 # ---------------- StockTwits ----------------
@@ -459,6 +465,198 @@ def build_stocktwits(prev_forum):
         raise
 
 
+
+# ---------------- 多空 / 分析师 ----------------
+# 与工作台 forum.ts 第 4 节同口径（2026-12-11 实测）：
+# - FINRA Reg SHO 每日空头量文件：最新日做空量占比 + 5 日均值
+#   （当日卖出成交中标记为空头的比例 ≠ 未平仓空头余额）。
+# - StockAnalysis 统计页：空头余额/上期/占总股本/占流通/回补天数 +
+#   分析师平均目标价/空间/一致评级/人数。双周结算口径，页面不标
+#   结算日、可能滞后一期——如实标注，不编造日期。
+# - 借券费率无免费免key源，标缺失。Finnhub 分析师接口需密钥，
+#   GitHub 构建管线读不到保险库，不接入。
+# 不进选股评分。
+
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+
+
+def _scaled(s):
+    if not s:
+        return None
+    m = re.fullmatch(r"(-?[\d.]+)([KMBT])?", s.replace(",", ""), re.I)
+    if not m:
+        return None
+    mult = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}.get((m.group(2) or "").upper(), 1)
+    return float(m.group(1)) * mult
+
+
+def _html_text(html):
+    html = re.sub(r"<script.*?</script>", " ", html, flags=re.S | re.I)
+    html = re.sub(r"<style.*?</style>", " ", html, flags=re.S | re.I)
+    html = re.sub(r"<[^>]+>", " ", html)
+    for a, b in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"),
+                 ("&quot;", '"'), ("&#39;", "'"), ("&apos;", "'"), ("&nbsp;", " ")]:
+        html = html.replace(a, b)
+    return re.sub(r"\s+", " ", html)
+
+
+def parse_sa_stats(html):
+    t = _html_text(html)
+
+    def grab(pat):
+        m = re.search(pat, t)
+        return m.group(1) if m else None
+
+    def pct(pat):
+        v = grab(pat)
+        try:
+            return float(v) if v is not None else None
+        except ValueError:
+            return None
+
+    return {
+        "shortShares": _scaled(grab(r"Short Interest ([\d.,]+[KMBT]?)")),
+        "shortPrevShares": _scaled(grab(r"Short Previous Month ([\d.,]+[KMBT]?)")),
+        "shortPctOut": pct(r"Short % of Shares Out (-?[\d.]+)%"),
+        "shortPctFloat": pct(r"Short % of Float (-?[\d.]+)%"),
+        "daysToCover": pct(r"Short Ratio \(days to cover\) ([\d.]+)"),
+        "analystTarget": _scaled(grab(r"Price Target \$([\d.,]+)")),
+        "analystTargetDiffPct": pct(r"Price Target Difference (-?[\d.]+)%"),
+        "analystConsensus": (grab(r"Analyst Consensus ([A-Za-z ]+?) Analyst Count") or "").strip() or None,
+        "analystCount": pct(r"Analyst Count (\d+)"),
+    }
+
+
+def fetch_sa_stats(symbol):
+    slug = symbol.lower().replace(".", "-")
+    html = fetch_text(f"https://stockanalysis.com/stocks/{slug}/statistics/",
+                      {"User-Agent": BROWSER_UA, "Accept": "text/html"}, 15)
+    stats = parse_sa_stats(html)
+    if stats["shortShares"] is None and stats["analystTarget"] is None:
+        raise RuntimeError("统计页无空头/分析师字段")
+    return stats
+
+
+def fetch_finra_short_volume(symbols, want_days=5):
+    from datetime import datetime, timedelta, timezone
+    acc = {}
+    days = 0
+    latest_date = None
+    anchor = datetime.now(timezone.utc) - timedelta(hours=5)
+    for back in range(14):
+        if days >= want_days:
+            break
+        day = anchor - timedelta(days=back)
+        if day.weekday() >= 5:
+            continue
+        ymd = day.strftime("%Y-%m-%d")
+        try:
+            text = fetch_text(
+                "https://cdn.finra.org/equity/regsho/daily/"
+                f"CNMSshvol{day.strftime('%Y%m%d')}.txt",
+                {"User-Agent": BROWSER_UA}, 30)
+        except Exception:
+            continue
+        lines = text.splitlines()
+        if len(lines) < 1000:
+            continue
+        days += 1
+        if latest_date is None:
+            latest_date = ymd
+        for line in lines[1:]:
+            p = line.split("|")
+            if len(p) < 5:
+                continue
+            sym = p[1].strip().replace("/", ".")  # FINRA 写 BRK/B
+            if sym not in symbols:
+                continue
+            try:
+                short, total = float(p[2]), float(p[4])
+            except ValueError:
+                continue
+            if total <= 0:
+                continue
+            a = acc.setdefault(sym, {"short": 0.0, "total": 0.0,
+                                     "latestDate": ymd,
+                                     "latestRatioPct": short / total * 100})
+            a["short"] += short
+            a["total"] += total
+    by_symbol = {sym: {"latestDate": a["latestDate"],
+                       "latestRatioPct": a["latestRatioPct"],
+                       "avgRatioPct": a["short"] / a["total"] * 100 if a["total"] else 0,
+                       "days": days}
+                 for sym, a in acc.items()}
+    return by_symbol, latest_date, days
+
+
+def build_sentiment(prev_forum):
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from app.universe import UNIVERSE
+    pool = [(u["ticker"], u["name_cn"]) for u in UNIVERSE if not u["etf"]]
+    prev_rows = {r["symbol"]: r for r in
+                 ((prev_forum or {}).get("sentiment") or {}).get("rows", [])}
+    try:
+        finra, finra_date, finra_days = fetch_finra_short_volume({s for s, _ in pool})
+    except Exception:
+        finra, finra_date, finra_days = {}, None, 0
+
+    def one(entry):
+        symbol, name = entry
+        f = finra.get(symbol) or {}
+        row = {"symbol": symbol, "name": name,
+               "shortShares": None, "shortPrevShares": None,
+               "shortPctOut": None, "shortPctFloat": None, "daysToCover": None,
+               "finraDate": f.get("latestDate"),
+               "finraRatioPct": f.get("latestRatioPct"),
+               "finraAvgRatioPct": f.get("avgRatioPct"),
+               "finraDays": f.get("days", 0),
+               "analystTarget": None, "analystTargetDiffPct": None,
+               "analystConsensus": None, "analystCount": None,
+               "stale": False, "missing": None}
+        last_err = None
+        for attempt in range(2):
+            try:
+                row.update(fetch_sa_stats(symbol))
+                return row
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    time.sleep(1.5)
+        prev = prev_rows.get(symbol)
+        if prev and (prev.get("shortShares") is not None
+                     or prev.get("analystTarget") is not None):
+            kept = dict(prev)
+            kept["name"] = name
+            kept["stale"] = True
+            kept["missing"] = None
+            for k in ("finraDate", "finraRatioPct", "finraAvgRatioPct", "finraDays"):
+                if row[k]:
+                    kept[k] = row[k]
+            return kept
+        row["missing"] = f"空头余额/分析师数据暂缺（{str(last_err)[:60]}）"
+        return row
+
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        rows = list(ex.map(one, pool))
+    if all(r["shortShares"] is None and r["analystTarget"] is None
+           and r["finraRatioPct"] is None for r in rows):
+        raise RuntimeError("多空/分析师数据源全部抓取失败")
+    return {"rows": rows, "finraDate": finra_date, "finraDays": finra_days,
+            "pool": len(pool),
+            "coveredShort": sum(1 for r in rows if r["shortShares"] is not None),
+            "coveredAnalyst": sum(1 for r in rows if r["analystTarget"] is not None),
+            "coveredFinra": sum(1 for r in rows if r["finraRatioPct"] is not None),
+            "note": "空头余额/占流通比/回补天数与分析师目标价、一致评级来自 StockAnalysis "
+                    "汇总（S&P Global 分析师poll）：空头余额为交易所双周结算口径，页面不标"
+                    "结算日、可能滞后一期。FINRA做空量占比为当日卖出成交中标记为空头的比例"
+                    "（≠未平仓空头余额）。借券费率无免费数据源，如实标缺失。"
+                    "只做多空对照，不跟单、不进选股评分。"}
+
+
 # ---------------- 主入口 ----------------
 
 def load_prev():
@@ -473,6 +671,7 @@ def run(out_dir):
     doc = {"generated_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())}
     errors = {}
     for name, fn in [("ark", build_ark), ("f13", build_13f),
+                     ("sentiment", build_sentiment),
                      ("stocktwits", build_stocktwits)]:
         try:
             doc[name] = fn(prev)
@@ -503,5 +702,9 @@ if __name__ == "__main__":
     print("13F:", [(p["nameCn"], p["status"], p["reportDate"],
                     len(p["top"]), p["changesTotal"])
                    for p in (doc.get("f13") or {}).get("people", [])])
+    sent = doc.get("sentiment") or {}
+    print("SENTIMENT: pool", sent.get("pool"), "short", sent.get("coveredShort"),
+          "analyst", sent.get("coveredAnalyst"), "finra", sent.get("coveredFinra"),
+          sent.get("finraDate"))
     print("ST:", len((doc.get("stocktwits") or {}).get("rows", [])),
           "errors:", doc["errors"])

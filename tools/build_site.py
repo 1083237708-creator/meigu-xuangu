@@ -869,6 +869,7 @@ def main() -> None:
 
     # —— 「论坛」栏（tools/build_forum.py，与踏平纳指工作台同口径）：
     # ARK 每日持仓+两日差分调仓 / SEC 13F 12 人季度持仓与增减 /
+    # 多空·分析师（FINRA做空量+StockAnalysis空头余额/一致预期）/
     # StockTwits 热度。昨日 ARK 持仓与 13F 缓存取自线上上一版
     # forum.json；抓取失败保留上一版并标注。整段独立兜底，不拖累
     # 日构建；不进选股评分。——
@@ -881,7 +882,9 @@ def main() -> None:
         f13_people = (forum_doc.get("f13") or {}).get("people", [])
         print(f"[info] 论坛栏完成：ARK {len(ark_funds)} 只基金 / "
               f"13F {sum(1 for p in f13_people if p.get('status') == 'ok')}"
-              f"/{len(f13_people)} 人 / StockTwits "
+              f"/{len(f13_people)} 人 / 多空分析师 "
+              f"{(forum_doc.get('sentiment') or {}).get('coveredShort')}"
+              f"/{(forum_doc.get('sentiment') or {}).get('pool')} 只 / StockTwits "
               f"{len((forum_doc.get('stocktwits') or {}).get('rows', []))} 条"
               f"（errors={forum_doc.get('errors')}）", flush=True)
     except Exception as e:  # noqa: BLE001

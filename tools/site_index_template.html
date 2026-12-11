@@ -3227,7 +3227,7 @@ function loadForum(force){
 }
 function renderForum(){
   const d = FORUM; if (!d) return;
-  let html = `<p class="muted" style="padding:10px 2px 2px">知名投资者公开持仓与散户热度 · 生成于 ${esc(d.generated_at || "")} · 仅供研究，不跟单、不进选股评分</p>`;
+  let html = `<p class="muted" style="padding:10px 2px 2px">知名投资者公开持仓、多空对照与散户热度 · 生成于 ${esc(d.generated_at || "")} · 仅供研究，不跟单、不进选股评分</p>`;
   // ARK
   if (d.ark && d.ark.funds && d.ark.funds.length){
     const funds = d.ark.funds.map(f => {
@@ -3272,8 +3272,54 @@ function renderForum(){
     }).join("");
     html += foldSec("forum-f13", "13F 大佬榜 12 位 · 季度持仓与增减",
       `<p class="muted">${esc(d.f13.note || "")}</p>${people}`,
-      {open: true, summary: "季末快照 · 滞后45天起"});
+      {open: true, summary: "季末快照 · SEC允许季末后45天内申报"});
   } else html += '<p class="muted" style="padding:10px 2px">13F 数据缺失。</p>';
+  // 多空/分析师
+  if (d.sentiment && d.sentiment.rows && d.sentiment.rows.length){
+    const consCn = {"Strong Buy": "强力买入", "Buy": "买入", "Hold": "持有", "Sell": "卖出", "Strong Sell": "强力卖出"};
+    const pctF = r => (r.shortPctFloat ?? r.shortPctOut);
+    const shShort = v => v == null ? "—" : Math.abs(v) >= 1e8 ? (v / 1e8).toFixed(2) + "亿股" : Math.abs(v) >= 1e4 ? Math.round(v / 1e4) + "万股" : Math.round(v).toLocaleString("en-US") + "股";
+    const longTags = {};
+    ((d.f13 || {}).people || []).forEach(p => (p.top || []).forEach(h => {
+      if (!h.ticker) return;
+      longTags[h.ticker] = longTags[h.ticker] || {f13: 0, ark: 0}; longTags[h.ticker].f13++;
+    }));
+    ((d.ark || {}).funds || []).forEach(f => (f.holdings || []).slice(0, 15).forEach(h => {
+      if (!h.ticker) return;
+      longTags[h.ticker] = longTags[h.ticker] || {f13: 0, ark: 0}; longTags[h.ticker].ark++;
+    }));
+    const srows = d.sentiment.rows;
+    const shortTop = srows.filter(r => pctF(r) != null)
+      .sort((a, b) => pctF(b) - pctF(a)).slice(0, 30).map((r, i) => {
+        const chg = (r.shortShares != null && r.shortPrevShares > 0)
+          ? "（较上期 " + ((r.shortShares - r.shortPrevShares) / r.shortPrevShares * 100).toFixed(1) + "%）" : "";
+        const tag = longTags[r.symbol];
+        return `<div class="card"><b>${i + 1}. ${esc(r.symbol)}</b> ${esc(r.name)}${r.stale ? " · 上次数据" : ""}
+         <span style="float:right">占流通 ${fmt(pctF(r), 2)}%</span>
+         <div class="muted">空头余额 ${shShort(r.shortShares)}${chg}${r.daysToCover != null ? " · 回补 " + fmt(r.daysToCover, 1) + " 天" : ""}${r.finraRatioPct != null ? " · FINRA做空量占比 " + fmt(r.finraRatioPct, 1) + "%（" + r.finraDays + "日均 " + fmt(r.finraAvgRatioPct, 1) + "%）" : ""}${tag && (tag.f13 || tag.ark) ? " · 多头侧 " + (tag.f13 ? "13F " + tag.f13 + " 位" : "") + (tag.f13 && tag.ark ? " · " : "") + (tag.ark ? "ARK " + tag.ark + " 只" : "") : ""}</div></div>`;
+      }).join("");
+    const analystTop = srows.filter(r => r.analystTargetDiffPct != null)
+      .sort((a, b) => b.analystTargetDiffPct - a.analystTargetDiffPct).slice(0, 30).map((r, i) =>
+        `<div class="card"><b>${i + 1}. ${esc(r.symbol)}</b> ${esc(r.name)}${r.stale ? " · 上次数据" : ""}
+         <span style="float:right">目标价空间 ${r.analystTargetDiffPct >= 0 ? "+" : ""}${fmt(r.analystTargetDiffPct, 0)}%</span>
+         <div class="muted">平均目标价 $${fmt(r.analystTarget, 0)} · 一致评级 ${esc(consCn[r.analystConsensus] || r.analystConsensus || "—")}${r.analystCount != null ? " · " + r.analystCount + " 位分析师" : ""}${pctF(r) != null ? " · 空头占流通 " + fmt(pctF(r), 2) + "%" : ""}</div></div>`).join("");
+    const vsRows = srows.filter(r => longTags[r.symbol])
+      .sort((a, b) => ((longTags[b.symbol].f13 + longTags[b.symbol].ark) - (longTags[a.symbol].f13 + longTags[a.symbol].ark)) || ((pctF(b) || 0) - (pctF(a) || 0)))
+      .slice(0, 30).map((r, i) => {
+        const tag = longTags[r.symbol];
+        const longTxt = [tag.f13 ? "13F " + tag.f13 + " 位大佬Top持仓" : "", tag.ark ? "ARK " + tag.ark + " 只基金Top持仓" : ""].filter(Boolean).join("、");
+        return `<div class="card"><b>${i + 1}. ${esc(r.symbol)}</b> ${esc(r.name)}${r.stale ? " · 上次数据" : ""}
+         <div class="muted">多：${longTxt} ｜ 空：占流通 ${pctF(r) != null ? fmt(pctF(r), 2) + "%" : "—"}${r.daysToCover != null ? " · 回补 " + fmt(r.daysToCover, 1) + " 天" : ""} ｜ 分析师：${r.analystTarget != null ? esc(consCn[r.analystConsensus] || r.analystConsensus || "—") + " · 目标价 $" + fmt(r.analystTarget, 0) + "（" + (r.analystTargetDiffPct >= 0 ? "+" : "") + fmt(r.analystTargetDiffPct, 0) + "%）" : "暂缺"}</div></div>`;
+      }).join("");
+    const missN = srows.filter(r => r.missing).length;
+    const staleN = srows.filter(r => r.stale).length;
+    html += foldSec("forum-sentiment", "多空 · 分析师（149 只个股池）",
+      `<p class="muted">${esc(d.sentiment.note || "")}${d.sentiment.finraDate ? " FINRA 最新文件 " + esc(d.sentiment.finraDate) + "。" : ""}覆盖：空头余额 ${d.sentiment.coveredShort}/${d.sentiment.pool} · 分析师 ${d.sentiment.coveredAnalyst}/${d.sentiment.pool} · FINRA做空量 ${d.sentiment.coveredFinra}/${d.sentiment.pool}。${missN ? missN + " 只暂缺（不编造）。" : ""}${staleN ? staleN + " 只为上一版数据（已标注）。" : ""}</p>
+       <h4>空头最重 Top30（按占流通股比例）</h4>${shortTop}
+       <h4>分析师目标价空间 Top30（观点汇总，非预测保证）</h4>${analystTop}
+       <h4>多空对照（13F/ARK Top 持仓股）</h4>${vsRows}`,
+      {open: true, summary: "空头覆盖 " + d.sentiment.coveredShort + "/" + d.sentiment.pool});
+  } else html += '<p class="muted" style="padding:10px 2px">多空/分析师数据缺失（下次构建补上）。</p>';
   // StockTwits
   if (d.stocktwits && d.stocktwits.rows && d.stocktwits.rows.length){
     const rows = d.stocktwits.rows.map(r =>
