@@ -282,6 +282,13 @@
   <div id="refreshNote">交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新」立即拉取最新发布数据</div>
   <div class="idxrow" id="idxrow"></div>
 </header>
+<details style="margin:6px 2px;font-size:12px"><summary style="cursor:pointer;font-weight:600">防错检查 · 数据校验 / 证据标签 / 防自欺 / 判死标准</summary>
+<div class="muted" style="line-height:1.7;padding:6px 2px">
+【证据标签】收盘快照=延迟（带数据日期）；盘前/盘后价=新浪→Nasdaq→Yahoo降级链，全缺标收盘价不冒充；夜盘=缺失待接；ARK=盘后披露；13F=季末后45天制度滞后；期权墙=OI日频·IV延迟15分·模型估算；筹码峰=模型估算。<br>
+【回测防自欺】指标截断重算查前视/重绘（MA20/神奇九转/MACD）；SMC摆动需右侧确认；样本外=后30%时段未调参，触发&lt;5次标缺失；多重检验提醒同工作台口径。<br>
+【预注册判死】命中以发出时点名单、次日收盘判，事后不换票不改判据；滚动20日命中率&lt;45%且样本≥60只判死停用；评分权重只许样本外验证后调整。
+</div></details>
+
 <main>
   <section class="view" id="v-watch"></section>
   <section class="view" id="v-pick">
