@@ -128,17 +128,21 @@
     background:linear-gradient(90deg,#ef5350,#ff8a65,#f0b90b,#7fd8a8,#2ebd85)}
   .fgbar i{position:absolute; top:-4px; width:3px; height:16px; background:#fff;
     border-radius:2px; box-shadow:0 0 4px rgba(0,0,0,.7)}
-  #refreshDock{position:fixed; right:0; top:44%; z-index:8; display:flex;
-    flex-direction:column; align-items:flex-end; gap:6px}
-  #refreshBtn{writing-mode:vertical-rl;
-    background:rgba(20,26,36,.88); color:var(--gold); border:1px solid #3a4356;
-    border-right:0; border-radius:8px 0 0 8px; padding:10px 5px; font-size:12px;
-    letter-spacing:2px; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,.4)}
-  #refreshBtn.busy{opacity:.55; pointer-events:none}
-  #refreshNote{writing-mode:vertical-rl; color:var(--sub); font-size:10px;
-    background:rgba(20,26,36,.75); border:1px solid #3a4356; border-right:0;
-    border-radius:8px 0 0 8px; padding:8px 3px; letter-spacing:1px;
-    line-height:1.5; max-height:46vh}
+  /* 顶部小刷新钮（2026-12-11：右侧竖排刷新/说明条已删，自动刷新为主、
+     顶部横排小按钮为辅，与工作台顶部刷新一致） */
+  .topbar{display:flex;align-items:center;gap:8px;padding:2px 0 6px}
+  .topbar .brand{font-size:16px;font-weight:800;letter-spacing:.04em;white-space:nowrap}
+  .topbar .brand small{display:block;font-size:10px;font-weight:400;color:var(--sub);letter-spacing:.14em}
+  #refreshBtn{margin-left:auto;flex:0 0 auto;border:0;border-radius:999px;
+    padding:7px 14px;font-size:13px;font-weight:700;cursor:pointer}
+  #refreshBtn.busy{opacity:.55;pointer-events:none}
+  #refreshNote{font-size:10px;color:var(--sub);line-height:1.4;padding:0 0 4px}
+  .foldctl button{background:none;border:1px solid var(--line);border-radius:999px;
+    color:var(--gold);font-size:12px;padding:4px 12px;cursor:pointer}
+  .boardseg{display:flex;gap:6px;margin:0 0 8px}
+  .boardseg button{flex:1;padding:7px 0;border-radius:999px;border:1px solid var(--line);
+    background:var(--card);color:var(--sub);font-size:13px;cursor:pointer}
+  .boardseg button.on{color:var(--gold);border-color:var(--gold);font-weight:700}
 </style>
 <style>
   /* iOS v2 装饰层（2026-12-09）：只改表现层——令牌/玻璃铬层/圆角/动效，骨架与数据不动 */
@@ -174,7 +178,7 @@
     backdrop-filter:blur(20px) saturate(180%); border-color:var(--sep);
     box-shadow:var(--glass-hi),0 8px 28px rgba(0,0,0,.12); transition:transform .12s var(--ease-out)}
   #refreshBtn:active{transform:scale(.96)}
-  #refreshNote{background:var(--card); border-color:var(--line)}
+
   .card,.box,.heat{border-radius:20px}
   .idx,.cell,.etfsel{border-radius:12px}
   .card,.idx,.cell{transition:transform .12s var(--ease-out),background-color .18s}
@@ -236,14 +240,48 @@
   #refreshBtn{background:linear-gradient(135deg, var(--ws-navy) 0%, var(--gold) 62%, #3b9dff 100%);
     color:#fff; border-color:transparent;
     box-shadow:var(--glass-hi), 0 6px 18px -8px var(--ws-navy-glow), 0 8px 28px rgba(0,0,0,.12)}
-  #refreshNote{border-color:var(--ws-gold-line)}
+
   @media (prefers-reduced-transparency:reduce){
     header,nav{background:var(--card); -webkit-backdrop-filter:none; backdrop-filter:none}
   }
 </style>
+<style>
+  /* 踏平纳指工作台视觉同步层（2026-12-11）：令牌与工作台 theme.css 一致
+     ——深绿终端底 #0a0d0b / 面 #151a17 / 墨 #f2f5f0 / 绿涨 #35c48d /
+     红跌 #f45b5b / 黄铜 #c9a227；网站与工作台同一张脸。只改表现层。 */
+  :root{
+    --bg:#0a0d0b; --card:#151a17; --card2:#1f2721;
+    --line:rgba(242,245,240,.16); --sep:rgba(242,245,240,.09);
+    --txt:#f2f5f0; --sub:rgba(242,245,240,.66);
+    --up:#35c48d; --down:#f45b5b; --gold:#35c48d; --blue:#35c48d;
+    --glass:rgba(21,26,23,.82); --glass-hi:inset 0 1px 0 rgba(242,245,240,.1);
+    --accent-soft:rgba(53,196,141,.16);
+    --ws-navy:#12362b; --ws-navy-deep:#0c241c; --ws-gold:#c9a227;
+    --ws-gold-line:rgba(201,162,39,.5);
+    --ws-pulse-line:linear-gradient(90deg, transparent 0%, rgba(201,162,39,.5) 18%, rgba(53,196,141,.55) 50%, rgba(201,162,39,.5) 82%, transparent 100%);
+    --shadow-card:0 8px 28px rgba(0,0,0,.45);
+  }
+  body{background:var(--bg);color:var(--txt)}
+  .card,.box,.heat{border-radius:14px}
+  .fold-h{background:var(--card);border-color:var(--line);color:var(--txt);border-radius:14px}
+  .fold-h .fx{color:var(--gold)}
+  #refreshBtn{background:linear-gradient(135deg,#1e5b4a 0%,#35c48d 100%);color:#04150e;
+    box-shadow:var(--glass-hi),0 6px 18px -8px rgba(0,0,0,.5)}
+  .topbar .brand{color:var(--txt)}
+  nav button.on{color:var(--gold);background:var(--accent-soft)}
+  .chipbtn.on,.boardseg button.on{background:var(--accent-soft)}
+  .searchbox{background:var(--bg)}
+  .searchbox input{background:var(--card);color:var(--txt)}
+  .tag{background:#1e5b4a;color:#a7f3d0}
+</style>
 </head>
 <body>
-<header><div class="idxrow" id="idxrow"></div></header>
+<header>
+  <div class="topbar"><div class="brand">踏平纳指<small>NASDAQ · 美股量化终端</small></div>
+  <button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新</button></div>
+  <div id="refreshNote">交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新」立即拉取最新发布数据</div>
+  <div class="idxrow" id="idxrow"></div>
+</header>
 <main>
   <section class="view" id="v-watch"></section>
   <section class="view" id="v-pick">
@@ -252,7 +290,6 @@
     <div id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></div>
   </section>
   <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 清单…</p></section>
-  <section class="view" id="v-capital"></section>
   <section class="view" id="v-news"></section>
   <section class="view" id="v-signals"></section>
   <section class="view" id="v-forum"><p class="muted" style="padding:16px 2px">加载论坛数据…</p></section>
@@ -263,12 +300,10 @@
   <button data-v="watch" class="on">自选量化</button>
   <button data-v="pick">选股</button>
   <button data-v="etf">ETF</button>
-  <button data-v="capital">大资金</button>
   <button data-v="news">每日消息</button>
   <button data-v="signals">信号日志</button>
   <button data-v="forum">论坛</button>
 </nav>
-<div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新数据」立即拉取最新发布数据</div></div>
 <script>
 "use strict";
 let D = null, bySym = {}, cur = null, curData = null;
@@ -313,6 +348,7 @@ function toggleFold(btn){
   try { localStorage.setItem("usFold:" + f.dataset.fold, open ? "1" : "0"); } catch (e) {}
   if (open) foldOpened(f);
   else requestAnimationFrame(() => f.scrollIntoView({block: "start"}));
+  syncFoldCtl();
 }
 /* 展开后补画依赖宽度的 canvas（收起状态下 clientWidth=0 画不出来） */
 function foldOpened(f){
@@ -332,7 +368,23 @@ function setAllFolds(open){
     if (open) foldOpened(f);
   });
 }
-const foldCtl = `<div class="foldctl"><span onclick="setAllFolds(true)">全部展开</span><span onclick="setAllFolds(false)">全部收起</span></div>`;
+/* 全部展开/全部收起合并为一个切换按钮（2026-12-11）：有收起的区块时
+   点它全展开、文案翻「全部收起」；全展开时点它全收起。 */
+const foldCtl = `<div class="foldctl"><button type="button" onclick="toggleAllFolds(this)">全部展开</button></div>`;
+function syncFoldCtl(){
+  document.querySelectorAll(".view.on .foldctl button").forEach(b => {
+    const v = b.closest(".view");
+    const anyClosed = v && v.querySelector(".fold.closed");
+    b.textContent = anyClosed ? "全部展开" : "全部收起";
+  });
+}
+function toggleAllFolds(btn){
+  const v = btn.closest(".view") || document.querySelector(".view.on");
+  if (!v) return;
+  const open = !!v.querySelector(".fold.closed");
+  setAllFolds(open);
+  syncFoldCtl();
+}
 
 /* 全站刷新 cache-bust：refreshAll 进行期间给相对数据请求统一加 v= 参数，
    绕开浏览器/CDN 缓存、拿到最新已发布数据；平时 BUST 为空，行为不变。 */
@@ -384,7 +436,7 @@ async function refreshAll(){
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
-  setRefreshBtn("已刷新 " + hh + ":" + mm, false);
+  setRefreshBtn("已刷新 " + hh + ":" + mm, false); setTimeout(() => setRefreshBtn("刷新", false), 4000);
   requestAnimationFrame(() => window.scrollTo(0, y));
 }
 
@@ -452,8 +504,8 @@ function updRefreshNote(){
   const el = document.getElementById("refreshNote");
   if (!el) return;
   el.textContent = etPhaseNow() === "closed"
-    ? "休市 · 收盘定版：列表与详情同为最近一班快照，轮询已停；点上方「刷新数据」可手动核对"
-    : "交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新数据」立即拉取最新发布数据";
+    ? "休市 · 收盘定版：列表与详情同为最近一班快照，轮询已停；点上方「刷新」可手动核对"
+    : "交易时段列表与详情约每 1 分钟自动同步同一班快照（同 asOf），点上方「刷新」立即拉取最新发布数据";
 }
 /* 带超时的 fetch（与工作台卡顿修复同口径）：慢请求不无限挂起，超时按
    失败处理、下一班再试；页面切后台时各轮询跳过本班，不拉不渲染。 */
@@ -475,7 +527,7 @@ async function listPollTick(){
     INTRA = s; intraPromise = Promise.resolve(s);
     try { applyLive(s); } catch (e) { console.error("listpoll-live", e); }
     const view = curViewName();
-    if (view === "capital") { try { renderHomeBoards(); } catch (e) { console.error("listpoll-boards", e); } }
+    if (view === "watch") { try { renderUnifiedBoard(); } catch (e) { console.error("listpoll-boards", e); } }
     else if (view === "news") { try { renderHomeNews(); } catch (e) { console.error("listpoll-news", e); } }
     else if (view === "pick") {
       try { loadIntra(true); } catch (e) { console.error("listpoll-intra", e); }
@@ -515,28 +567,22 @@ function entryCard(e, rank){
   </div>`;
 }
 
-let homeTopAll = false;
-function paintHomeTop(){
-  const el = $("#homeTopList"); if (!el) return;
-  const rows = (D.top || []).slice(0, homeTopAll ? 20 : 10);
-  el.innerHTML = rows.map((s, i) => entryCard(bySym[s], i + 1)).join("") +
-    ((D.top || []).length > 10
-      ? `<button class="chipbtn" style="width:100%;padding:10px" onclick="homeTopAll=!homeTopAll;paintHomeTop()">${homeTopAll ? "收起，只看前 10" : "展开全部 Top 20"}</button>` : "");
-}
 function renderHome(){
-  /* 与踏平纳指工作台7栏一一对应：自选量化=个股评分榜优先+期权墙；
-     大资金=热力图+资金/换手榜；每日消息=重要新闻+宏观；信号日志=日构建信号快照 */
+  /* 与踏平纳指工作台6栏一一对应（2026-12-11 大资金并入自选量化）：
+     自选量化=个股榜单优先+期权墙+大资金（热力图）；每日消息=重要新闻+宏观；
+     信号日志=日构建信号快照 */
   $("#v-watch").innerHTML =
-    `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。评分榜为最近收盘评分；卡片现价为盘中快照价（标「盘中价」，快照到达后自动覆盖）。</p>` + foldCtl +
+    `<p class="muted" style="margin:2px 2px 0">${(D.stats || {}).pool_note || ""}。综合评分为最近收盘评分；成交额/换手率为盘中快照口径，卡片现价为盘中快照价（标「盘中价」，快照到达后自动覆盖）。</p>` + foldCtl +
     `<div id="mktFg"></div>` +
-    foldSec("home-top", "综合评分榜 Top 20", '<div id="homeTopList"></div>', {open: true}) +
-    `<div id="mktGex"></div>`;
-  $("#v-capital").innerHTML = `<div id="mktHeat"></div><div id="mktBoards"></div>`;
+    `<div id="mktBoards"></div>` +
+    `<div id="mktGex"></div>` +
+    `<div class="group-head" style="margin:14px 2px 8px"><b style="font-size:15px">大资金</b> <span class="muted">已并入自选量化 · 市值热力图</span></div>` +
+    `<div id="mktHeat"></div>`;
   $("#v-news").innerHTML = `<div id="mktNews"></div><div id="mktMacro"><p class="muted" style="margin-top:10px">宏观数据加载中…</p></div>`;
   renderSignals();
-  paintHomeTop();
   loadMarket();
   loadHomeExtras();
+  syncFoldCtl();
 }
 function renderSignals(){
   const rows = (D.search || []).filter(e => e.sc != null).slice().sort((a,b) => b.sc - a.sc);
@@ -584,7 +630,7 @@ async function renderMacroFresh(mk){
 function loadHomeExtras(){
   try { loadLiveOverlay(); } catch (e) { console.error("home-live", e); }
   try { renderHomeNews(); } catch (e) { console.error("home-news", e); }
-  try { renderHomeBoards(); } catch (e) { console.error("home-boards", e); }
+  try { renderUnifiedBoard(); } catch (e) { console.error("home-boards", e); }
 }
 /* ---------- 新闻标题 / 摘要中英呈现（与工作台同口径的前端一半） ----------
    数据带 titleZh / snippetZh 时默认显示中文，标题旁给「英文原文」一键
@@ -649,18 +695,44 @@ async function renderHomeNews(){
     newsRotIdx++; paint();
   }, 6000) : null;
 }
-async function renderHomeBoards(){
+/* 统一榜单（2026-12-11 去重合并）：综合评分榜/资金榜·成交额/换手榜·换手率
+   原为三张重复占位的 Top 榜，现合并为一榜分段切换、每行三项同显，
+   与工作台 UnifiedBoard 同构。数据：评分=日构建 search.sc；
+   成交额/换手率=盘中快照 board_rows（全池；旧快照无此字段时退回
+   top_amount/top_turnover 并集，缺项记 — 不编造）。 */
+let boardSort = "score";
+function setBoardSort(k){ boardSort = k; renderUnifiedBoard(); }
+async function renderUnifiedBoard(){
   const el = $("#mktBoards"); if (!el) return;
-  let s = null;
-  try { s = await getIntra(); } catch (e) { /* 快照缺失时整段不渲染 */ }
+  let snap = null;
+  try { snap = await getIntra(); } catch (e) { /* 快照缺失时只剩评分口径 */ }
   if (!$("#mktBoards")) return;
-  const amt = (s && s.top_amount || []).slice(0, 20);
-  const to = (s && s.top_turnover || []).slice(0, 20);
-  if (!amt.length && !to.length) { el.innerHTML = ""; return; }
-  el.innerHTML =
-    (amt.length ? foldSec("home-amt", "资金榜 · 成交额 Top 20（盘中快照）", amt.map((x, i) => intraCard(x, i, "amt")).join("")) : "") +
-    (to.length ? foldSec("home-to", "换手榜 · 换手率 Top 20（盘中快照）", to.map((x, i) => intraCard(x, i, "to")).join("")) : "") +
-    `<p class="muted" style="margin:4px 2px 0">盘中快照口径（${esc((s && s.generated_at) || "")}）；换手率 = 成交量 ÷ 总股本，总股本由总市值 ÷ 现价推导（腾讯行情口径）。</p>`;
+  const rowsMap = {};
+  (D.search || []).forEach(e => { rowsMap[e.s] = {s: e.s, n: e.n, p: e.p, pct: e.chg, sc: e.sc, amount: null, to: null}; });
+  const intraRows = (snap && snap.board_rows) ||
+    [...((snap && snap.top_amount) || []), ...((snap && snap.top_turnover) || [])];
+  intraRows.forEach(x => {
+    const r = rowsMap[x.c || x.s] || (rowsMap[x.c || x.s] = {s: x.c || x.s, n: x.n, sc: null, amount: null, to: null});
+    if (x.p != null) r.p = x.p;
+    if (x.pct != null) r.pct = x.pct;
+    if (x.amount != null) r.amount = x.amount;
+    if (x.to != null) r.to = x.to;
+  });
+  const key = boardSort === "score" ? "sc" : boardSort === "amount" ? "amount" : "to";
+  const rows = Object.values(rowsMap).filter(r => r[key] != null)
+    .sort((a, b) => b[key] - a[key]).slice(0, 20);
+  const seg = [["score", "综合评分"], ["amount", "成交额"], ["turnover", "换手率"]]
+    .map(([k, lab]) => `<button type="button" class="${boardSort === k ? "on" : ""}" onclick="setBoardSort('${k}')">${lab}</button>`).join("");
+  const body = `<div class="boardseg" role="group" aria-label="榜单排序切换">${seg}</div>` +
+    (rows.length ? rows.map((r, i) => `<div class="card" onclick="openDetail('${r.s}')">
+      <div class="rank">${i + 1}</div>
+      <div class="grow"><div class="nm">${esc(r.n || r.s)} <span class="muted" style="font-weight:400">${r.s}</span></div>
+      <div class="cd">综合 <b style="color:${r.sc != null ? scoreColor(r.sc) : "inherit"}">${r.sc ?? "—"}</b> · 成交额 <b>${r.amount != null ? "$" + amtTxt(r.amount) : "—"}</b> · 换手 <b>${r.to != null ? fmt(r.to) + "%" : "—"}</b></div></div>
+      <div class="price"><div class="p">${fmt(r.p)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div></div>`).join("")
+      : '<p class="muted">该口径暂无数据（快照缺失）。</p>') +
+    `<p class="muted" style="margin:4px 2px 0">同一只票只占一行，点上方分段按综合评分 / 成交额 / 换手率重排。评分=最近收盘评分；成交额/换手率=盘中快照（${esc((snap && snap.generated_at) || "快照缺失")}），换手率 = 成交量 ÷ 总股本（总股本由总市值 ÷ 现价推导，腾讯行情口径）；缺项记 —。</p>`;
+  el.innerHTML = foldSec("home-board", "榜单 · 综合 / 成交额 / 换手 Top 20", body, {open: true});
+  syncFoldCtl();
 }
 /* ---------- 期权墙总览（gex.json：CBOE 延迟链自算 GEX） ---------- */
 let GEXD = null, gexPromise = null;
@@ -694,7 +766,7 @@ async function renderGex(){
     <div class="price"><div class="p ${x.net_gex >= 0 ? "up" : "down"}" style="font-size:15px">${gexUsd(x.net_gex)}</div><div class="chg" style="color:var(--sub)">净 GEX / 1% · ${x.regime === "positive" ? "正 Gamma" : "负 Gamma"}</div></div>
   </div>`).join("");
   el.innerHTML = foldSec("home-gex", `期权墙 · 期权关键位（${rows.length} 只${g.missing && g.missing.length ? " · 缺失 " + g.missing.length + " 只" : ""}）`, body +
-    (g.missing && g.missing.length ? `<p class="muted" style="margin:4px 2px 0">缺失：${g.missing.map(m => esc(m.ticker) + "（" + esc(m.reason || "未取到") + "）").join("、")}</p>` : "") +
+    (g.missing && g.missing.length ? `<p class="muted" style="margin:4px 2px 0">缺失 ${g.missing.length} 只逐只原因：${g.missing.map(m => esc(m.ticker) + "（" + esc(m.reason || "未取到") + "）").join("；")}。无期权链为真实缺失；源拦截/超时类会在下次构建自动重试补齐。</p>` : "") +
     `<p class="muted" style="margin:4px 2px 0">OI日频不变 · IV延迟约15分钟 · 个股详情现价秒级重算Flip。人话：Gamma Flip 上方偏稳、下方波动放大；Call墙=上方压力参考，Put墙=下方支撑参考。净 GEX = 做市商 Gamma 敞口估算（每 1% 波动美元数，朴素符号假设 Call+ / Put−）；正 Gamma 区做市商对冲倾向压波动，负 Gamma 区倾向放大波动。点任意一行看该标的期权墙明细。</p>`);
 }
 
@@ -3216,7 +3288,7 @@ function renderForum(){
 
 function switchView(v){
   document.querySelectorAll(".view").forEach(e => e.classList.remove("on"));
-  document.querySelector("header").style.display = v === "watch" ? "" : "none";
+  document.querySelector("#idxrow").style.display = v === "watch" ? "" : "none";
   $("#v-" + v).classList.add("on");
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);

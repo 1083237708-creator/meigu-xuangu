@@ -639,6 +639,10 @@ def build_snapshot(det_rows: list | None = None) -> dict:
         "top_amount": top_amount,
         "top_volume": top_volume,
         "top_turnover": top_turnover,
+        # 统一榜单全池行（2026-12-11 三榜合并）：前端一榜分段切换
+        # 综合/成交额/换手需全池 amount/to，不只各榜 Top
+        "board_rows": [{"c": r["c"], "n": r["n"], "p": r["p"], "pct": r["pct"],
+                        "amount": r.get("amount"), "to": r.get("to")} for r in rows],
         "price_source": price_source,
         "price_counts": counts,
         "quote_note": quote_note,

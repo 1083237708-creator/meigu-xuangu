@@ -114,24 +114,46 @@ class CboeDelayedProvider:
     delay_label = "延迟约15分钟 · 非实时"
 
     def fetch(self, ticker: str, timeout: int = 60) -> dict:
-        url = CBOE_URL.format(t=ticker)
+        # 符号变体（2026-12-11 缺失33只整改）：CBOE 类别股用点号
+        # （BRK.B 实测 200），主形 403/404 可能是形制不符而非无链，
+        # 依次试 点->横线 / 去点；返回空 options 是真实无链，立即停。
+        forms = list(dict.fromkeys(
+            [ticker, ticker.replace(".", "-"), ticker.replace(".", "")]))
         last = None
-        for attempt in range(2):  # 403等瞬时失败重试1次
-            try:
-                r = requests.get(url, timeout=timeout, headers={
-                    "User-Agent": UA,
-                    "Accept": "application/json,text/plain,*/*",
-                    "Referer": "https://www.cboe.com/delayed_quotes/",
-                })
-                r.raise_for_status()
-                doc = r.json()
-                if not (doc.get("data") or {}).get("options"):
-                    raise ValueError(f"{ticker}: CBOE 返回无 options")
-                return doc
-            except Exception as e:  # noqa: BLE001
-                last = e
-                if attempt == 0:
-                    time.sleep(1.5)
+        for form in forms:
+            url = CBOE_URL.format(t=form)
+            for attempt in range(3):  # 403/429/5xx 瞬时失败退避重试
+                try:
+                    r = requests.get(url, timeout=timeout, headers={
+                        "User-Agent": UA,
+                        "Accept": "application/json,text/plain,*/*",
+                        "Referer": "https://www.cboe.com/delayed_quotes/",
+                    })
+                    if r.status_code in (403, 429):
+                        last = ValueError(
+                            f"源拦截/限流（CBOE HTTP {r.status_code}，已重试，"
+                            "下次构建自动再拉）")
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+                    if r.status_code == 404:
+                        last = ValueError(
+                            "CBOE 无此符号期权链（HTTP 404"
+                            + ("，符号变体已试" if len(forms) > 1 else "") + "）")
+                        break  # 换变体形制
+                    r.raise_for_status()
+                    doc = r.json()
+                    if not (doc.get("data") or {}).get("options"):
+                        raise ValueError(
+                            "无期权链（CBOE 返回空 options，该标的无上市"
+                            "期权或源未覆盖）")
+                    return doc
+                except ValueError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last = ValueError(
+                        f"源失败（CBOE 拉取失败：{str(e)[:80]}，已重试）")
+                    if attempt < 2:
+                        time.sleep(1.5 * (attempt + 1))
         raise last
 
 PROVIDER = CboeDelayedProvider()
@@ -333,6 +355,26 @@ def build_gex(candidates: list[str] | None = None,
             missing.append({"ticker": t, "reason": str(e)[:120]})
             print(f"[gex] {t} 失败跳过：{str(e)[:120]}", flush=True)
         time.sleep(sleep_s)
+
+    # 二次扫（2026-12-11）：源拦截/超时类缺失多为瞬时限流，主扫后
+    # 隔一轮再试一次，能补的补；无期权链/无此符号为真实缺失不重试。
+    transient = [m for m in missing
+                 if not m["reason"].startswith("无期权链")
+                 and "无此符号" not in m["reason"]]
+    if transient:
+        print(f"[gex] 二次扫重试瞬时失败 {len(transient)} 只…", flush=True)
+        time.sleep(5)
+        still = []
+        for m in transient:
+            t = m["ticker"]
+            try:
+                p = compute_gex(t, fetch_chain(t))
+                payloads[t] = p
+                print(f"[gex] {t} 二次扫补齐：净 GEX {p['net_gex']}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                still.append({"ticker": t, "reason": str(e)[:120]})
+            time.sleep(sleep_s)
+        missing = [m for m in missing if m not in transient] + still
 
     covered = []
     for t, p in payloads.items():
