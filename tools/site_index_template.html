@@ -1122,7 +1122,15 @@ function updMaLegend(i){
     return `<span style="color:${col}">— ${lab} ${v == null ? "—" : Number(v).toFixed(2)}</span>`;
   }).join(" ");
 }
-function drawKline(cv, k){
+function drawKline(cv, k0){
+  const _w = cv._win, _n0 = k0.c.length;
+  let k = k0;
+  if (_w && _w.b - _w.a + 1 < _n0) {
+    const a = Math.max(0, Math.min(_n0 - 1, _w.a)), b = Math.max(a, Math.min(_n0 - 1, _w.b));
+    k = {}; for (const key in k0) k[key] = Array.isArray(k0[key]) && k0[key].length === _n0 ? k0[key].slice(a, b + 1) : k0[key];
+    if (k0.fvgz) k.fvgz = k0.fvgz.map(z => ({...z, from: z.from - a})).filter(z => z.from >= 0);
+    cv._winA = a;
+  } else cv._winA = 0;
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 240;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d"); g.scale(dpr, dpr);
@@ -1189,7 +1197,7 @@ function drawKline(cv, k){
   g.fillStyle = "#8b96a5";
   g.fillText(k.d[0], 2, H - 2); g.fillText(k.d[n - 1], W - padR - 30, H - 2);
   // 触摸十字线（同花顺式）：竖线锁定 bar + 收盘价水平虚线 + 蜡烛描边高亮
-  const ci = cv._cross;
+  const ci = cv._cross == null ? null : cv._cross - (cv._winA || 0);
   if (ci != null && ci >= 0 && ci < n){
     const x = X(ci), slot = (W - padR) / n;
     g.strokeStyle = "rgba(160,170,185,.85)"; g.lineWidth = 1;
@@ -1235,7 +1243,7 @@ function activeK(){
 let chartMode = "TF", modeTouched = false;
 function setChartMode(m){
   chartMode = m; modeTouched = true;
-  if (m !== "TF") { if (curKP !== m) chipWin = null; curKP = m; }
+  if (m !== "TF") { if (curKP !== m) { chipWin = null; const _c = $("#kcv"); if (_c) _c._win = null; } curKP = m; }
   document.querySelectorAll("[data-cmode]").forEach(b => {
     const on = b.dataset.cmode === m;
     b.style.borderColor = on ? "var(--gold)" : "";
@@ -1282,7 +1290,7 @@ function updTfinfo(i){
     i > 0 ? ser.c[i - 1] : null, ser.v[i]);
 }
 /* ---------- 视图锁定（与工作台同语义：分时 / K 线共用一个偏好，localStorage 持久化） ----------
-   本站图表本身无平移 / 缩放，锁定后的实际效果：拖动被图表全程接管（页面不
+   本站K线双指缩放、单指平移，筹码峰右侧随可见范围重算，锁定后的实际效果：拖动被图表全程接管（页面不
    跟随滚动），只移动十字线读数；解锁恢复「横向滑动查价、纵向滑动滚页」。 */
 let viewLocked = false;
 try { viewLocked = localStorage.getItem("usViewLock") === "1"; } catch (e) {}
@@ -1307,26 +1315,45 @@ function attachCross(cv, onIdx){
   if (!cv || cv._crossBound) return;
   cv._crossBound = true;
   let down = false, sx = 0, sy = 0, active = false;
+  const ptrs = new Map(); let pinch0 = null, pan0 = null;
+  const isK = cv.id === "kcv";
+  const winOf = () => { const ak = activeK(); if (!ak) return null; const n = ak.c.length; if (!cv._win) cv._win = {a: 0, b: n - 1}; return {ak, n, a: cv._win.a, b: cv._win.b}; };
+  const applyWin = (a, b) => { const w = winOf(); if (!w) return; const len = Math.max(15, Math.min(w.n, b - a + 1)); a = Math.max(0, Math.min(w.n - len, a)); cv._win = {a, b: a + len - 1}; cv._cross = Math.max(a, Math.min(a + len - 1, cv._cross == null ? a + len - 1 : cv._cross)); syncCross(cv._cross); };
   const idxOf = e => {
     const gm = cv._g; if (!gm) return null;
     const r = cv.getBoundingClientRect();
     const x = e.clientX - r.left, plotW = gm.W - gm.padR - 4;
     if (plotW <= 0 || gm.n < 1) return null;
     const i = Math.round((x - 2) / plotW * (gm.n - 1));
-    return Math.max(0, Math.min(gm.n - 1, i));
+    return Math.max(0, Math.min(gm.n - 1, i)) + (cv._winA || 0);
   };
   const apply = e => { const i = idxOf(e); if (i == null) return; cv._cross = i; onIdx(i); };
   cv.addEventListener("pointerdown", e => {
-    down = true; sx = e.clientX; sy = e.clientY; active = false; apply(e);
+    ptrs.set(e.pointerId, e.clientX);
+    if (isK && ptrs.size === 2) { const xs = [...ptrs.values()], w = winOf(); if (w) pinch0 = {d: Math.abs(xs[0] - xs[1]) || 1, a: w.a, b: w.b}; down = false; return; }
+    down = true; sx = e.clientX; sy = e.clientY; active = false;
+    if (isK) { const w = winOf(); pan0 = w ? {x: e.clientX, a: w.a, b: w.b} : null; }
+    apply(e);
   });
   cv.addEventListener("pointermove", e => {
+    if (isK && pinch0 && ptrs.has(e.pointerId)) {
+      ptrs.set(e.pointerId, e.clientX); const xs = [...ptrs.values()];
+      if (xs.length === 2) { const nd = Math.abs(xs[0] - xs[1]) || 1, len0 = pinch0.b - pinch0.a + 1, w = winOf();
+        if (w) { const nl = Math.max(15, Math.min(w.n, Math.round(len0 * pinch0.d / nd))), mid = Math.round((pinch0.a + pinch0.b) / 2); applyWin(Math.round(mid - (nl - 1) / 2), Math.round(mid - (nl - 1) / 2) + nl - 1); } }
+      if (e.cancelable) e.preventDefault(); return;
+    }
     if (!down) return;
+    if (isK && pan0 && pan0.b - pan0.a + 1 < (winOf() || {n: 0}).n) {
+      const len = pan0.b - pan0.a + 1, step = (cv.clientWidth - 48) / Math.max(1, len - 1);
+      const dBars = Math.round((pan0.x - e.clientX) / Math.max(1, step));
+      if (dBars !== 0) { applyWin(pan0.a + dBars, pan0.b + dBars); if (e.cancelable) e.preventDefault(); return; }
+    }
     if (viewLocked){ if (e.cancelable) e.preventDefault(); apply(e); return; }
     const dx = e.clientX - sx, dy = e.clientY - sy;
     if (!active && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) active = true;
     if (active){ if (e.cancelable) e.preventDefault(); apply(e); }
   });
-  const end = () => { down = false; active = false; };
+  const end = e => { if (e && e.pointerId != null) ptrs.delete(e.pointerId); if (!ptrs.size) pinch0 = null; down = false; active = false; pan0 = null; };
   cv.addEventListener("pointerup", end);
   cv.addEventListener("pointercancel", end);
 }
