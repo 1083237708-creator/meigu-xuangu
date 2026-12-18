@@ -1,0 +1,48 @@
+name: pages
+# 链接版部署：仓根即站点（工作台同版界面包 + 数据快照），push 即发布。
+# 由工作台 tools/sync-link.py 维护，勿手改站点文件。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp index.html .nojekyll _site/
+          cp -r assets data _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - name: Wait for Pages artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 24); do
+            if curl -s -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+              | grep -q '"name": "github-pages"'; then
+              echo "github-pages artifact visible (attempt $i)"
+              sleep 15
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "artifact metadata not visible yet; deploy step will surface it"
+      - id: deploy
+        uses: actions/deploy-pages@v4
